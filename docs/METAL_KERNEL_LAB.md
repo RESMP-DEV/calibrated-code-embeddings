@@ -441,6 +441,25 @@ inter-tile threadgroup-memory fence with an execution-only barrier was also
 bit-exact, but ranged from a 0.3% improvement to a 1.1% regression and was
 rejected.
 
+Cross-projection activation reuse was then tested in MLX itself. A raw dual K/V
+kernel sharing one activation tile was bit-exact and up to 1.5% faster than two
+isolated QMM calls. At full-encoder scale it ranged from a 1.6% win to a 0.8%
+loss depending on the resident BF16 control and thermal schedule, so it is not
+retained. A raw dual FFN gate/up projection was 3.6% faster in isolation, but
+returning `[gate | up]` made both split views non-row-contiguous and forced large
+copies before SiLU and `w2`. A planar `[2, ..., N]` result remained slower because
+MLX slicing did not preserve the row-contiguous contract consumed by QMM.
+
+The existing in-register dual-QMM SwiGLU avoids those copies and reached a 5.2%
+isolated projection win after endpoint-fence elimination. It still made the
+384-by-16 encoder 2.2% slower than ordinary compressed QMM. The custom primitive
+breaks enough whole-graph scheduling and fusion to erase its local arithmetic
+win. Its output also cannot be bit-exact with MLX's separately compiled FP16
+SiLU graph; tested one-, two-, and three-round epilogues all drifted. Do not
+retry cross-projection fusion as a custom primitive without either native
+multi-output contiguous arrays or a graph-compiler fusion that preserves the
+surrounding schedule.
+
 The large-batch miss is now narrower and better localized. Further work should
 target inter-tile load/MMA overlap or projection-specific dispatch identity, not
 repeat global tile search or add graph-level casts.
