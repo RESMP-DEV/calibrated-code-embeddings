@@ -1,0 +1,94 @@
+{
+  "artifact": {
+    "path": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant",
+    "quality_status": "RTN artifact rejected for production quality; kernel performance and parity only"
+  },
+  "build": {
+    "core_cpython_313_darwin_sha256": "e00a7644edc5c76ca5f84d0837b144097b68fc20606ddf2a3e7b6551f09ed209",
+    "mlx_metallib_sha256": "085dc9449619a1d472b5c161dd107f4fcd7655241091de8054870dd650466431",
+    "patch_sha256": "78b3a83b31de0f6e87abaa4ad7597dbe33abcd10bb14853e97da7d5f823e0822"
+  },
+  "cuda_calibration_contract": {
+    "cuda": "12.6",
+    "device": "P100 sm_60",
+    "status": "pending reachable P100; no calibration claim",
+    "torch": "2.13.x"
+  },
+  "default_end_to_end_confirmation": {
+    "control_envelope_valid": true,
+    "fuse_swiglu": true,
+    "inner": 20,
+    "preflight_dense_ms": {
+      "isolated_body": 5.5402166,
+      "whole_encoder": 5.6594418
+    },
+    "rounds": 40,
+    "whole_encoder": {
+      "bf16_median_ms": 5.6621,
+      "metal4_median_ms": 5.46320415,
+      "paired_ratio": 0.964514780145497,
+      "paired_ratio_bootstrap_95ci": [0.9541267903613564, 0.9688897295965425]
+    }
+  },
+  "direct_token_input_negative_control": {
+    "embedded_input_median_ms": 5.405254150000001,
+    "parity": "bit-exact",
+    "paired_ratio": 1.0097347556179446,
+    "paired_ratio_bootstrap_95ci": [1.0080905986317557, 1.0117196540669622],
+    "status": "rejected; direct MTL4 embedding gather is slower",
+    "token_input_median_ms": 5.4644125
+  },
+  "fused_profile": {
+    "gpu_ms_under_contention": 13.014,
+    "stage_ticks": [5177, 67565, 3878, 8288, 24393, 4883, 115235, 945, 80788]
+  },
+  "n64_fused_negative_control": {
+    "n32_median_ms": 5.524525000000001,
+    "n64_median_ms": 5.63083545,
+    "paired_ratio_n64_over_n32": 1.0194519332057133,
+    "paired_ratio_bootstrap_95ci": [1.0165885638861587, 1.0207818911247482],
+    "status": "rejected; retain N32 SG4"
+  },
+  "primary_end_to_end": {
+    "control_envelope_valid": true,
+    "inner": 20,
+    "isolated_body": {
+      "bf16_median_ms": 5.602157275,
+      "metal4_median_ms": 5.440126025,
+      "paired_ratio": 0.9682764926000231,
+      "paired_ratio_bootstrap_95ci": [0.9648809411049851, 0.9724814869414147]
+    },
+    "parity": {
+      "cosine": 0.9999326467514038,
+      "maximum_absolute_error": 0.001685023307800293,
+      "mean_absolute_error": 0.00028402425232343376
+    },
+    "preflight_dense_ms": {
+      "isolated_body": 5.5587084,
+      "whole_encoder": 5.6412666
+    },
+    "rounds": 60,
+    "whole_encoder": {
+      "bf16_median_ms": 6.406670849999999,
+      "metal4_median_ms": 6.1039031,
+      "paired_ratio": 0.9512738120048292,
+      "paired_ratio_bootstrap_95ci": [0.9469989930282489, 0.9558348111369029]
+    }
+  },
+  "split_vs_fused": {
+    "batch_1": {
+      "fused_median_ms": 6.6753791499999995,
+      "paired_ratio": 0.9820971555020808,
+      "paired_ratio_bootstrap_95ci": [0.9778486649702316, 0.9873789222467205],
+      "parity": "bit-exact",
+      "split_median_ms": 6.81970005
+    },
+    "batch_4": {
+      "fused_median_ms": 17.0491083,
+      "paired_ratio": 0.9917393711266933,
+      "paired_ratio_bootstrap_95ci": [0.9874618294217035, 0.9960158366910119],
+      "parity": "bit-exact",
+      "split_median_ms": 17.1156207
+    }
+  }
+}

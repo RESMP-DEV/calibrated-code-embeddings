@@ -890,7 +890,36 @@ hidden-output native call; long inputs still used the dense path. The parity
 receipt is `benchmarks/metal4-mpp-encoder-pooled-parity-20260801.json`.
 
 Use `benchmark_metal4_full_encoder.py --pooled-output` for a matched timing run.
-No speed claim is recorded yet because the unrelated Metal workload still
-violates the benchmark's BF16 control envelope. The first pooled preflight was
-rejected at `11.914 ms` for the isolated dense body and `14.173 ms` for the
-whole dense encoder, both above the `8 ms` admission ceiling.
+The first pooled preflight was rejected while an unrelated Metal workload was
+active: `11.914 ms` for the isolated dense body and `14.173 ms` for the whole
+dense encoder, both above the `8 ms` admission ceiling. Those values remain
+contamination evidence only; a later admitted timing appears below.
+
+### Threadgroup SwiGLU fusion
+
+The dominant group-1024 gate projection used to write a 9,216-wide interleaved
+BF16 gate/up tensor to device memory, then launch a second kernel to read it and
+write the 4,608-wide SwiGLU result. The retained N32 SG4 kernel now rounds each
+MPP result to BF16 in 4 KiB of threadgroup memory, synchronizes the four
+simdgroups, applies the same `fast::exp` SwiGLU expression, and writes only the
+final activation. This preserves the split path's rounding while removing one
+dispatch and the global-memory round trip.
+
+The result was bit-exact at B=1 and B=4. Fused-over-split ratios were `0.98210`
+(95% CI `0.97785-0.98738`) at B=1 and `0.99174` (CI
+`0.98746-0.99602`) at B=4. A fused N64 variant was bit-exact but `1.01945x`
+N32 (CI `1.01659-1.02078`) and remains a negative control. The N32 fusion is
+enabled by default; `MLX_METAL4_FUSE_SWIGLU=0` restores the split path.
+
+With fused pooling and SwiGLU, a strict `60 x 20` B=1 run admitted BF16 controls
+at `5.559/5.641 ms`. The complete public boundary measured `6.104 ms` versus
+`6.407 ms` BF16, ratio `0.95127` (95% CI `0.94700-0.95583`), a verified 4.87%
+speedup. A second default-without-environment-override run measured ratio
+`0.96451` with CI `0.95413-0.96889`, confirming the default remains below BF16.
+
+A direct INT32 token-ID entry point was also tested. It gathers the BF16
+embedding table in the same MTL4 command buffer and is bit-exact to MLX's gather,
+but measured `1.00973x` the embedded-input path (CI `1.00809-1.01172`). The
+extra native dispatch costs more than the queue handoff it removes, so public
+`encode()` retains MLX embedding lookup. The full receipt is
+`benchmarks/metal4-mpp-encoder-swiglu-fusion-20260801.json`.

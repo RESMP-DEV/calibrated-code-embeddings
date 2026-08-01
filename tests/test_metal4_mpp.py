@@ -77,6 +77,41 @@ def test_full_region_routes_pooled_encoder_output() -> None:
     assert calls == [((3, 64, 1024), (192,), [], mx.gpu)]
 
 
+def test_full_region_token_input_casts_and_routes() -> None:
+    import mlx.core as mx
+
+    calls = []
+
+    def native_tokens(input_ids, token_mask, embedding_weight, weights, *, stream):
+        calls.append(
+            (
+                input_ids.dtype,
+                tuple(input_ids.shape),
+                tuple(token_mask.shape),
+                tuple(embedding_weight.shape),
+                weights,
+                stream,
+            )
+        )
+        return mx.ones((input_ids.shape[0], 1024), dtype=mx.float32)
+
+    region = Metal4Int4Region3.__new__(Metal4Int4Region3)
+    region.weights = []
+    region._native_tokens = native_tokens
+    region._gpu = mx.gpu
+    region._bfloat16 = mx.bfloat16
+    result = region.encode_token_ids(
+        mx.zeros((2, 64), dtype=mx.int64),
+        mx.ones((2, 64), dtype=mx.bool_),
+        mx.zeros((32, 1024), dtype=mx.bfloat16),
+    )
+    mx.eval(result)
+    assert result.shape == (2, 1024)
+    assert calls == [
+        (mx.int32, (2, 64), (128,), (32, 1024), [], mx.gpu)
+    ]
+
+
 def test_encoder_mode_batches_and_pads_only_short_inputs() -> None:
     import mlx.core as mx
 

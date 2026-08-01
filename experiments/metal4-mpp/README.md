@@ -56,3 +56,9 @@ python experiments/metal4-mpp/benchmark_metal4_full_encoder.py \
 The harness rejects timings when its BF16 control exceeds the allowed envelope;
 functional parity is recorded separately in
 `benchmarks/metal4-mpp-encoder-pooled-parity-20260801.json`.
+
+The retained full-encoder schedule also fuses the N32 SG4 combined gate/up
+projection with SwiGLU through a BF16 threadgroup tile. It is enabled by default;
+set `MLX_METAL4_FUSE_SWIGLU=0` only for the split-path negative control. See
+`benchmarks/metal4-mpp-encoder-swiglu-fusion-20260801.json` for clean paired
+timings, N64 and direct-token negative controls, parity, and confidence intervals.

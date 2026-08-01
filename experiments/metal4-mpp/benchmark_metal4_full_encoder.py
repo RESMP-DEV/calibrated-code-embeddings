@@ -180,6 +180,7 @@ def main() -> None:
         ),
         "fuse_conv_prepare": os.environ.get("MLX_METAL4_FUSE_CONV_PREPARE", "0")
         == "1",
+        "fuse_swiglu": os.environ.get("MLX_METAL4_FUSE_SWIGLU", "1") == "1",
         "isolated_body": isolated_body,
         "whole_encoder": whole_encoder,
     }

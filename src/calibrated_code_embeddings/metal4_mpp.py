@@ -340,6 +340,7 @@ class Metal4Int4Region3:
             self.weights.append(final_norm.weight)
         self._native = mx.fast.metal4_int4_region3
         self._native_pooled = getattr(mx.fast, "metal4_int4_encoder_pooled", None)
+        self._native_tokens = getattr(mx.fast, "metal4_int4_encoder_tokens", None)
         if combine_ffn and final_norm is not None and self._native_pooled is None:
             raise RuntimeError(
                 "CODE_EMBEDDING_METAL4_INT4=encoder requires an MLX build with "
@@ -388,6 +389,30 @@ class Metal4Int4Region3:
         return self._native_pooled(
             mx.contiguous(values),
             mx.contiguous(token_mask.reshape(-1)),
+            self.weights,
+            stream=self._gpu,
+        )
+
+    def encode_token_ids(self, input_ids, token_mask, embedding_weight):
+        """Gather embeddings and return normalized vectors in one MTL4 submission."""
+        import mlx.core as mx
+
+        if (
+            self._native_tokens is None
+            or input_ids.ndim != 2
+            or not 1 <= input_ids.shape[0] <= 4
+            or input_ids.shape[1] != 64
+            or input_ids.dtype not in (mx.int32, mx.int64)
+            or token_mask.shape != input_ids.shape
+            or embedding_weight.ndim != 2
+            or embedding_weight.shape[1] != 1024
+            or embedding_weight.dtype != self._bfloat16
+        ):
+            raise ValueError("token-input Metal 4 encoder requires integer B=1..4,L=64")
+        return self._native_tokens(
+            mx.contiguous(input_ids.astype(mx.int32)),
+            mx.contiguous(token_mask.reshape(-1)),
+            mx.contiguous(embedding_weight),
             self.weights,
             stream=self._gpu,
         )
