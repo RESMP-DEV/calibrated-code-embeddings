@@ -42,6 +42,7 @@ source = { editable = "." }
 data = [
     { name = "duckdb" },
     { name = "huggingface-hub" },
+    { name = "numpy" },
 ]
 dev = [
     { name = "pytest" },
@@ -71,6 +72,7 @@ requires-dist = [
     { name = "huggingface-hub", marker = "extra == 'data'", specifier = ">=1.0" },
     { name = "mlx", marker = "extra == 'mlx'", specifier = ">=0.32" },
     { name = "mlx-lm", marker = "extra == 'mlx'", specifier = ">=0.30" },
+    { name = "numpy", marker = "extra == 'data'", specifier = ">=2.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.11" },
     { name = "safetensors", marker = "extra == 'train'", specifier = ">=0.6" },

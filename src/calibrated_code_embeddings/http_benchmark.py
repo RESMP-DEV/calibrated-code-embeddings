@@ -1,0 +1,118 @@
+"""Benchmark an OpenAI-compatible embedding endpoint on the frozen retrieval corpus."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import time
+import urllib.request
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+from .benchmark import load_rows, metrics
+
+
+def request_embeddings(
+    url: str,
+    model: str,
+    texts: list[str],
+    *,
+    input_type: str | None,
+) -> np.ndarray:
+    payload: dict[str, object] = {"model": model, "input": texts, "encoding_format": "float"}
+    if input_type:
+        payload["input_type"] = input_type
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(request, timeout=300) as response:
+        body = json.load(response)
+    ordered = sorted(body["data"], key=lambda item: item["index"])
+    return np.asarray([item["embedding"] for item in ordered], dtype=np.float32)
+
+
+def encode(args, texts: list[str], kind: str) -> np.ndarray:
+    prefix = args.query_prefix if kind == "query" else args.passage_prefix
+    input_type = kind if args.send_input_type else None
+    vectors = []
+    for start in range(0, len(texts), args.batch_size):
+        vectors.append(
+            request_embeddings(
+                args.url,
+                args.model,
+                [prefix + text for text in texts[start : start + args.batch_size]],
+                input_type=input_type,
+            )
+        )
+    output = np.concatenate(vectors)
+    norms = np.linalg.norm(output, axis=1, keepdims=True)
+    return output / np.maximum(norms, 1e-12)
+
+
+def run(args: argparse.Namespace) -> dict[str, object]:
+    rows = load_rows(args.corpus, args.limit)
+    languages = np.asarray([str(row["language"]) for row in rows])
+    started = time.perf_counter()
+    queries = encode(args, [str(row["query"]) for row in rows], "query")
+    query_seconds = time.perf_counter() - started
+    started = time.perf_counter()
+    passages = encode(
+        args,
+        [str(row.get("passage", row.get("text", ""))) for row in rows],
+        "passage",
+    )
+    passage_seconds = time.perf_counter() - started
+    slices = {"all": metrics(queries @ passages.T)}
+    counts = Counter(languages.tolist())
+    for language in sorted(counts):
+        indices = np.flatnonzero(languages == language)
+        slices[language] = {
+            "samples": int(indices.size),
+            **metrics(queries[indices] @ passages[indices].T),
+        }
+    return {
+        "schema_version": 1,
+        "endpoint": args.url,
+        "model": args.model,
+        "dimensions": int(queries.shape[1]),
+        "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
+        "samples": len(rows),
+        "language_counts": dict(sorted(counts.items())),
+        "query_prefix": args.query_prefix,
+        "passage_prefix": args.passage_prefix,
+        "send_input_type": args.send_input_type,
+        "query_seconds": query_seconds,
+        "passage_seconds": passage_seconds,
+        "queries_per_second": len(rows) / query_seconds,
+        "passages_per_second": len(rows) / passage_seconds,
+        "slices": slices,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:1234/v1/embeddings")
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--batch-size", type=int, default=32)
+    parser.add_argument("--query-prefix", default="")
+    parser.add_argument("--passage-prefix", default="")
+    parser.add_argument("--send-input-type", action="store_true")
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    result = run(args)
+    rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(rendered)
+    print(rendered, end="")
+
+
+if __name__ == "__main__":
+    main()

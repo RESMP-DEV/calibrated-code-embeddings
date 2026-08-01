@@ -21,7 +21,7 @@ mlx = [
   "uvicorn>=0.35",
 ]
 reference = ["torch>=2.8", "transformers>=5.0"]
-data = ["duckdb>=1.4", "huggingface-hub>=1.0"]
+data = ["duckdb>=1.4", "huggingface-hub>=1.0", "numpy>=2.0"]
 train = [
   "safetensors>=0.6",
   "torch>=2.8",
@@ -36,6 +36,7 @@ code-embedding-train = "calibrated_code_embeddings.train:main"
 code-embedding-calibrate = "calibrated_code_embeddings.calibration:main"
 code-embedding-benchmark = "calibrated_code_embeddings.benchmark:main"
 code-embedding-benchmark-suite = "calibrated_code_embeddings.benchmark_suite:main"
+code-embedding-http-benchmark = "calibrated_code_embeddings.http_benchmark:main"
 code-embedding-cuda-calibrate = "calibrated_code_embeddings.cuda_calibration:main"
 code-embedding-parity = "calibrated_code_embeddings.parity:main"
 code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
