@@ -460,6 +460,16 @@ retry cross-projection fusion as a custom primitive without either native
 multi-output contiguous arrays or a graph-compiler fusion that preserves the
 surrounding schedule.
 
+Graph-level scheduling probes did not close the final large-row gap. Splitting
+384-by-16 into two 384-by-8 calls was exact but 1.34% slower than one quantized
+call. Whole-body `mx.compile` was also exact and improved quantized latency by
+0.45%, but improved the BF16 control by 0.81%, worsening the relative result.
+Compiling or materializing each encoder layer separately added 0.2-1.3%.
+The retained 384-by-16 result therefore varies from statistical parity to a
+roughly 2% miss with sustained heat; it is not yet a repeatable BF16 win. The
+next experiment must use GPU counters and a controlled thermal protocol rather
+than another graph wrapper.
+
 The large-batch miss is now narrower and better localized. Further work should
 target inter-tile load/MMA overlap or projection-specific dispatch identity, not
 repeat global tile search or add graph-level casts.
