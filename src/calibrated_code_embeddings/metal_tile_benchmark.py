@@ -34,6 +34,7 @@ def file_sha256(path: Path) -> str:
 def mlx_runtime_receipt(mx) -> dict[str, object]:
     core_path = Path(mx.__file__).resolve()
     library_path = core_path.parent / "lib" / "libmlx.dylib"
+    metallib_path = core_path.parent / "lib" / "mlx.metallib"
     receipt: dict[str, object] = {
         "mlx_version": metadata.version("mlx"),
         "mlx_core_path": str(core_path),
@@ -45,6 +46,9 @@ def mlx_runtime_receipt(mx) -> dict[str, object]:
     if library_path.is_file():
         receipt["libmlx_path"] = str(library_path)
         receipt["libmlx_sha256"] = file_sha256(library_path)
+    if metallib_path.is_file():
+        receipt["mlx_metallib_path"] = str(metallib_path)
+        receipt["mlx_metallib_sha256"] = file_sha256(metallib_path)
     return receipt
 
 

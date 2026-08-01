@@ -506,6 +506,42 @@ A same-build follow-up that encoded FP4 signs directly in the reconstructed
 command-buffer counts, and profiling limitations are in
 `benchmarks/metal-tiles/mlx-0.32.0-fp16-paired-metal-trace-m4.json`.
 
+### Sustained-load and overlap probes
+
+Longer continuous pairing changed the acceptance target. The retained policy is
+at parity or narrowly faster while cool, but its late-window ratio moves from
+1.0036x BF16 near the start of a sustained session to roughly 1.0252x after
+several back-to-back full-model searches. All 16 layers remain individually at
+or below BF16 latency when materialized one at a time, so the residual loss is
+an uninterrupted-graph thermal/scheduling interaction rather than one uniformly
+slow layer.
+
+The projection-aware policy remains decisive. Four global tiles ended between
+1.0092x and 1.0674x BF16 under continuous load. Forcing BK64 after the policy
+was also worse than the adjacent BK32 control. A globally forced FP4 LUT reduced
+one hot gap but did not cross BF16 and retained its cold regression.
+
+Two FP8 vector loaders demonstrate why isolated kernel results are insufficient.
+Paired-byte `half2` decode was bit-exact and moved a full-encoder alternating
+sweep by 0.10-0.24%, but did not remain favorable at hot 6144-row operation.
+Four-byte `half4` decode was exact and 1.0-5.4% faster on every representative
+isolated FP8 projection, yet lost about 1% in two sustained full-model brackets
+while the scalar control between them won by 0.8%. It is rejected rather than
+being selected from the attractive isolated numbers.
+
+A weight-only double buffer then issued decoded tile `k+1` before the MMA for
+tile `k`, while retaining a single activation tile. It was 1.39% slower at 6144
+rows and failed exact parity (`cosine=0.999658`). Ordinary Metal threadgroup
+loads plus a later barrier do not establish safe asynchronous-copy semantics on
+this AGX path. A future megakernel must use true warp specialization or an
+explicitly supported asynchronous primitive and prove the synchronization
+contract before performance is considered.
+
+The benchmark receipt now fingerprints `mlx.metallib` in addition to the Python
+extension and `libmlx.dylib`; shader/runtime coherency is part of every future
+acceptance record. Full sustained measurements and rejected variants are in
+`benchmarks/metal-tiles/mlx-0.32.0-sustained-qmm-metal-probes-m4.json`.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is
