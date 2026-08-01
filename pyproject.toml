@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "calibrated-code-embeddings"
 version = "0.1.0"
-description = "Train code embedding models and produce calibrated native MLX MXFP4 artifacts"
+description = "Train code embedding models and produce calibrated native MLX MXFP4/MXFP8 artifacts"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -27,17 +27,30 @@ train = [
   "torch>=2.8",
   "transformers>=5.12",
 ]
+coreml = [
+  "coremltools>=9,<10",
+  "numpy>=2.0",
+  "torch>=2.8",
+  "transformers>=5.12",
+]
 
 [project.scripts]
 code-embedding-corpus = "calibrated_code_embeddings.corpus:main"
 code-embedding-sources = "calibrated_code_embeddings.source_repos:main"
 code-embedding-multisource = "calibrated_code_embeddings.multisource:main"
 code-embedding-train = "calibrated_code_embeddings.train:main"
+code-embedding-torch-benchmark = "calibrated_code_embeddings.torch_benchmark:main"
 code-embedding-calibrate = "calibrated_code_embeddings.calibration:main"
 code-embedding-benchmark = "calibrated_code_embeddings.benchmark:main"
 code-embedding-benchmark-suite = "calibrated_code_embeddings.benchmark_suite:main"
 code-embedding-http-benchmark = "calibrated_code_embeddings.http_benchmark:main"
+code-embedding-manifest = "calibrated_code_embeddings.manifest:main"
+code-embedding-mixed-precision = "calibrated_code_embeddings.mixed_precision:main"
+code-embedding-package-metadata = "calibrated_code_embeddings.package_metadata:main"
+code-embedding-paired-bootstrap = "calibrated_code_embeddings.paired_bootstrap:main"
+code-embedding-publish-artifacts = "calibrated_code_embeddings.publish_artifacts:main"
 code-embedding-cuda-calibrate = "calibrated_code_embeddings.cuda_calibration:main"
+code-embedding-coreml-export = "calibrated_code_embeddings.coreml_export:main"
 code-embedding-parity = "calibrated_code_embeddings.parity:main"
 code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
 code-embedding-serve = "calibrated_code_embeddings.server:main"

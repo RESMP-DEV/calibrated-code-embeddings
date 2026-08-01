@@ -1,4 +1,4 @@
-"""Held-out code retrieval benchmark for BF16 and MXFP4 artifacts."""
+"""Held-out code retrieval benchmark for BF16 and native MX artifacts."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Create the matched data-free native MLX MXFP4 control artifact."""
+"""Create a matched data-free native MLX MXFP4 or MXFP8 control artifact."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--mode", choices=("mxfp4", "mxfp8"), default="mxfp4")
     args = parser.parse_args()
     mx, nn, _, _ = _mlx()
     model, _tokenizer, config = _source_body(args.model)
@@ -21,8 +22,8 @@ def main() -> None:
     nn.quantize(
         model,
         group_size=MXFP4_GROUP_SIZE,
-        bits=MXFP4_BITS,
-        mode="mxfp4",
+        bits=MXFP4_BITS if args.mode == "mxfp4" else 8,
+        mode=args.mode,
         class_predicate=lambda _path, module: (
             isinstance(module, nn.Linear) and module.weight.shape[-1] % MXFP4_GROUP_SIZE == 0
         ),
@@ -30,12 +31,12 @@ def main() -> None:
     mx.eval(model.parameters())
     config["quantization"] = {
         "group_size": MXFP4_GROUP_SIZE,
-        "bits": MXFP4_BITS,
-        "mode": "mxfp4",
+        "bits": MXFP4_BITS if args.mode == "mxfp4" else 8,
+        "mode": args.mode,
         "algorithm": "native_rtn",
     }
     report = {
-        "algorithm": "native_mlx_mxfp4_rtn",
+        "algorithm": f"native_mlx_{args.mode}_rtn",
         "source_model": str(args.model),
         "elapsed_seconds": time.perf_counter() - started,
         "peak_memory_bytes": mx.get_peak_memory(),

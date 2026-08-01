@@ -170,6 +170,30 @@ def balanced(pairs: list[Pair], limits: dict[str, int]) -> list[Pair]:
     return sorted(output, key=lambda pair: (pair.split, pair.language, pair.pair_id))
 
 
+def language_round_robin(pairs: list[Pair], limit: int) -> list[Pair]:
+    buckets: dict[str, list[Pair]] = defaultdict(list)
+    for pair in pairs:
+        buckets[pair.language].append(pair)
+    ordered = {
+        language: sorted(values, key=lambda pair: sha256_text(f"calibration-v2\0{pair.pair_id}"))
+        for language, values in sorted(buckets.items())
+    }
+    selected = []
+    index = 0
+    while len(selected) < limit:
+        added = False
+        for values in ordered.values():
+            if index < len(values):
+                selected.append(values[index])
+                added = True
+                if len(selected) == limit:
+                    break
+        if not added:
+            break
+        index += 1
+    return selected
+
+
 def row(pair: Pair) -> dict[str, object]:
     return {
         **asdict(pair),
@@ -202,9 +226,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
     for split in ("train", "validation", "test"):
         count, digest = write_jsonl(output / f"{split}.jsonl", map(row, by_split[split]))
         artifacts[f"{split}.jsonl"] = {"rows": count, "sha256": digest}
-    calibration = sorted(
-        by_split["train"], key=lambda pair: sha256_text(f"calibration-v1\0{pair.pair_id}")
-    )[: args.calibration_rows]
+    calibration = language_round_robin(by_split["train"], args.calibration_rows)
     count, digest = write_jsonl(output / "calibration.jsonl", map(row, calibration))
     artifacts["calibration.jsonl"] = {"rows": count, "sha256": digest}
     count, digest = write_jsonl(output / "duplicates.jsonl", duplicates)
@@ -230,6 +252,7 @@ def build(args: argparse.Namespace) -> dict[str, object]:
             "near_duplicate_threshold": args.near_duplicate_threshold,
             "ngram_size": 8,
             "evaluation_precedence_during_dedup": ["test", "validation", "train"],
+            "calibration_sampling": "deterministic_language_round_robin_v2",
         },
         "input_pairs": len(pairs),
         "unique_pairs": len(unique),

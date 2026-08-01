@@ -78,7 +78,11 @@ def build_lfm2_encoder(config: dict[str, Any]):
             hidden = self.embed_tokens(input_ids)
             additive_mask = None
             if attention_mask is not None:
-                additive_mask = mx.where(attention_mask[:, None, None, :], 0.0, -1e9)
+                additive_mask = mx.where(
+                    attention_mask[:, None, None, :],
+                    mx.array(0, dtype=hidden.dtype),
+                    mx.array(-1e9, dtype=hidden.dtype),
+                )
             for layer in self.layers:
                 hidden = layer(hidden, additive_mask, attention_mask)
             return self.embedding_norm(hidden)

@@ -335,7 +335,9 @@ def _save_artifact(output: Path, source: Path, model, config: dict[str, object],
             "tokenizer.json",
             "tokenizer_config.json",
             "special_tokens_map.json",
+            "chat_template.jinja",
             "embedding_config.json",
+            "training_report.json",
             "config_sentence_transformers.json",
             "modules.json",
             "modeling_lfm2_bidirectional.py",
@@ -351,10 +353,12 @@ def _save_artifact(output: Path, source: Path, model, config: dict[str, object],
         if (source / "1_Pooling").exists():
             shutil.copytree(source / "1_Pooling", temporary / "1_Pooling")
         modification_path = temporary / "MODIFICATIONS.md"
+        quantization = config.get("quantization", {})
+        mode = str(quantization.get("mode", "mxfp4")).upper()
         modification_path.write_text(
             (modification_path.read_text() if modification_path.exists() else "")
             + "\nRESMP.DEV activation-calibrated the BF16 weights with block-GPTQ and "
-            "packed eligible linear layers as native group-32 MLX MXFP4. Exact settings "
+            f"packed eligible linear layers as native group-32 MLX {mode}. Exact settings "
             "and hashes are recorded in `quantization_report.json`.\n"
         )
         (temporary / "config.json").write_text(json.dumps(config, indent=2, sort_keys=True) + "\n")
