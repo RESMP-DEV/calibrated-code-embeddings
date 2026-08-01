@@ -103,7 +103,9 @@ opt-in and non-production because the current RTN artifact fails retrieval;
 P100 calibration is still required. The primitive now routes B=1..4,L=64
 natively with exact sequence isolation, although only B=1 has an uncontaminated
 throughput acceptance result. Larger batches and other sequence lengths fall
-back to dense BF16. `CODE_EMBEDDING_METAL4_INT4=1` selects the
+back to dense BF16. The public `encode()` path groups at most four short inputs
+and pads only inputs already within 64 tokens to the native shape; it does not
+silently truncate longer inputs. `CODE_EMBEDDING_METAL4_INT4=1` selects the
 older exact-M=64 FFN probe and `CODE_EMBEDDING_METAL4_INT4=layer` selects the
 fixed B=1..4,L=64 attention+FFN probe. Every path requires the experimental MLX
 source patch and falls back to dense BF16 for unsupported shapes. Exact timings,

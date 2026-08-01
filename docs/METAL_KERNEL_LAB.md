@@ -866,3 +866,10 @@ cross-sequence contamination. B=5 fallback was also bit-exact to dense. Batch
 throughput remains unclaimed: an active unrelated Metal workload caused the
 post-trial BF16 envelope to reject the first B=4 timing run. The functional
 receipt is `benchmarks/metal4-mpp-encoder-batch-parity-20260801.json`.
+
+The public embedding wrapper now reaches this path in ordinary use. In encoder
+mode it limits short-input groups to four, probes their tokenized dynamic length,
+and pads to 64 only when every input is already at most 64 tokens. Five short
+queries dispatched as native B=4 plus B=1 and returned five 1,024-dimensional
+vectors. A longer input with `truncate=256` made no native call and retained the
+dense path, so enabling the experiment does not silently impose a 64-token cap.

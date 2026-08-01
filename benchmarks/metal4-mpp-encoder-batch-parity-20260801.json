@@ -43,6 +43,15 @@
     "exact_match_to_dense": true,
     "maximum_absolute_error": 0.0
   },
+  "public_encode_integration": {
+    "short_inputs": 5,
+    "native_shapes": [[4, 64, 1024], [1, 64, 1024]],
+    "returned_vectors": 5,
+    "dimensions": 1024,
+    "long_input_truncate": 256,
+    "long_input_native_calls": 0,
+    "status": "accepted"
+  },
   "throughput": {
     "status": "pending",
     "reason": "active unrelated LM Studio Metal workload keeps BF16 above the fail-closed control envelope"

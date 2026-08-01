@@ -180,6 +180,7 @@ class Lfm2CodeMLX:
         megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
         dense_cache_mode = os.environ.get("CODE_EMBEDDING_DENSE_CACHE")
         metal4_int4_mode = os.environ.get("CODE_EMBEDDING_METAL4_INT4")
+        self.metal4_int4_mode = metal4_int4_mode
         if sum(bool(mode) for mode in (megakernel_mode, dense_cache_mode, metal4_int4_mode)) > 1:
             raise ValueError(
                 "CODE_EMBEDDING_MEGAKERNEL, CODE_EMBEDDING_DENSE_CACHE, and "
@@ -262,15 +263,29 @@ class Lfm2CodeMLX:
         while start < len(order):
             length = len(prepared[order[start]])
             batch_size = 1 if length > 2000 else 2 if length > 1000 else 4 if length > 500 else 16
+            if self.metal4_int4_mode == "encoder":
+                batch_size = min(batch_size, 4)
             indices = order[start : start + batch_size]
             start += len(indices)
+            batch_texts = [prepared[index] for index in indices]
             encoded = self.tokenizer(
-                [prepared[index] for index in indices],
+                batch_texts,
                 padding=True,
                 truncation=True,
                 max_length=truncate,
                 return_tensors="np",
             )
+            if (
+                self.metal4_int4_mode == "encoder"
+                and encoded["input_ids"].shape[1] <= 64
+            ):
+                encoded = self.tokenizer(
+                    batch_texts,
+                    padding="max_length",
+                    truncation=True,
+                    max_length=64,
+                    return_tensors="np",
+                )
             input_ids = mx.array(encoded["input_ids"])
             mask = mx.array(encoded["attention_mask"]).astype(mx.bool_)
             hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)

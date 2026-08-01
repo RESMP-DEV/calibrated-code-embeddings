@@ -1,8 +1,10 @@
 import importlib.util
 
+import numpy as np
 import pytest
 
 from calibrated_code_embeddings.metal4_mpp import Metal4Int4Region3
+from calibrated_code_embeddings.model import Lfm2CodeMLX
 
 pytestmark = pytest.mark.skipif(
     importlib.util.find_spec("mlx") is None, reason="MLX not installed"
@@ -50,3 +52,47 @@ def test_full_region_routes_supported_batches_and_falls_back_elsewhere() -> None
     mx.eval(fallback)
     assert bool(mx.all(fallback == 5).item())
     assert calls == {"native": 4, "layer": 1, "norm": 1}
+
+
+def test_encoder_mode_batches_and_pads_only_short_inputs() -> None:
+    import mlx.core as mx
+
+    class Tokenizer:
+        def __call__(
+            self, texts, *, padding, truncation, max_length, return_tensors
+        ):
+            assert truncation is True
+            assert return_tensors == "np"
+            length = 70 if any("long" in text for text in texts) else 5
+            if padding == "max_length":
+                length = max_length
+            return {
+                "input_ids": np.ones((len(texts), length), dtype=np.int32),
+                "attention_mask": np.ones((len(texts), length), dtype=bool),
+            }
+
+    class Model:
+        def __init__(self) -> None:
+            self.shapes = []
+
+        def __call__(self, input_ids, *, attention_mask):
+            self.shapes.append(tuple(input_ids.shape))
+            return mx.ones((*input_ids.shape, 2), dtype=mx.bfloat16)
+
+    encoder = Lfm2CodeMLX.__new__(Lfm2CodeMLX)
+    encoder.mx = mx
+    encoder.embedding_config = {
+        "query_prefix": "query: ",
+        "passage_prefix": "passage: ",
+    }
+    encoder.metal4_int4_mode = "encoder"
+    encoder.tokenizer = Tokenizer()
+    encoder.model = Model()
+
+    short = encoder.encode([f"symbol {index}" for index in range(5)])
+    assert len(short.vectors) == 5
+    assert encoder.model.shapes == [(4, 64), (1, 64)]
+
+    long = encoder.encode(["long input"], truncate=256)
+    assert len(long.vectors) == 1
+    assert encoder.model.shapes[-1] == (1, 70)
