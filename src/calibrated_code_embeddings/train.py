@@ -146,6 +146,14 @@ def save_artifact(model, tokenizer, output: Path, source: Path, receipt: dict[st
     try:
         model.save_pretrained(temporary, safe_serialization=True)
         tokenizer.save_pretrained(temporary)
+        (temporary / "MODIFICATIONS.md").write_text(
+            "# Modifications by RESMP.DEV\n\n"
+            "This is a derivative of the identified LiquidAI LFM2.5 Encoder checkpoint, "
+            "not an official LiquidAI release. RESMP.DEV removed the masked-language-model "
+            "head and contrastively fine-tuned the complete encoder body for code retrieval "
+            "using the procedure and corpus hashes in `training_report.json`. The resulting "
+            "weights are stored in BF16.\n"
+        )
         for name in (
             "modeling_lfm2_bidirectional.py",
             "LICENSE",

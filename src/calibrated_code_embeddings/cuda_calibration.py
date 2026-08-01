@@ -279,11 +279,19 @@ def main() -> None:
             "LICENSE.md",
             "NOTICE",
             "NOTICE.txt",
+            "MODIFICATIONS.md",
         ):
             if (source / name).exists():
                 shutil.copy2(source / name, temporary / name)
         if (source / "1_Pooling").exists():
             shutil.copytree(source / "1_Pooling", temporary / "1_Pooling")
+        modification_path = temporary / "MODIFICATIONS.md"
+        modification_path.write_text(
+            (modification_path.read_text() if modification_path.exists() else "")
+            + "\nRESMP.DEV activation-calibrated the BF16 weights with block-GPTQ and "
+            "packed eligible linear layers as native group-32 MLX MXFP4. Exact settings "
+            "and hashes are recorded in `quantization_report.json`.\n"
+        )
         (temporary / "config.json").write_text(json.dumps(config, indent=2) + "\n")
         (temporary / "quantization_report.json").write_text(json.dumps(report, indent=2) + "\n")
         os.replace(temporary, args.output)
