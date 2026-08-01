@@ -10,25 +10,43 @@ from pathlib import Path
 
 import numpy as np
 
-from .model import JinaCodeMLX, prepare_input
+from .model import load_mlx_embedding_model, prepare_input
 
 
 def torch_reference(model_path: Path, text: str, input_type: str) -> np.ndarray:
     import torch
     from transformers import AutoModel, AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(model_path)
+    config = json.loads((model_path / "config.json").read_text())
+    embedding_path = model_path / "embedding_config.json"
+    embedding_config = json.loads(embedding_path.read_text()) if embedding_path.exists() else {}
+    if config.get("model_type") == "lfm2":
+        if input_type == "query":
+            prepared = str(embedding_config.get("query_prefix", "query: ")) + text
+        elif input_type == "passage":
+            prepared = str(embedding_config.get("passage_prefix", "passage: ")) + text
+        else:
+            prepared = text
+    else:
+        prepared = prepare_input(text, input_type)
+    tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
     model = AutoModel.from_pretrained(
         model_path,
+        trust_remote_code=True,
         dtype=torch.bfloat16,
         attn_implementation="eager",
     )
     model.eval()
-    encoded = tokenizer(prepare_input(text, input_type), return_tensors="pt")
+    encoded = tokenizer(prepared, return_tensors="pt")
     with torch.inference_mode():
         hidden = model(**encoded).last_hidden_state
-        last_index = encoded["attention_mask"].sum(dim=1) - 1
-        vector = hidden[torch.arange(hidden.shape[0]), last_index].float()
+        if config.get("model_type") == "lfm2":
+            mask = encoded["attention_mask"].unsqueeze(-1).to(hidden.dtype)
+            vector = (hidden * mask).sum(dim=1) / mask.sum(dim=1).clamp_min(1)
+            vector = vector.float()
+        else:
+            last_index = encoded["attention_mask"].sum(dim=1) - 1
+            vector = hidden[torch.arange(hidden.shape[0]), last_index].float()
         vector = torch.nn.functional.normalize(vector, p=2, dim=-1)
     result = vector[0].cpu().numpy().copy()
     del hidden, vector, encoded, model
@@ -42,7 +60,7 @@ def compare(model_path: Path, text: str, input_type: str) -> dict[str, object]:
     reference_seconds = time.perf_counter() - started
 
     started = time.perf_counter()
-    mlx_model = JinaCodeMLX(model_path)
+    mlx_model = load_mlx_embedding_model(model_path)
     loaded_seconds = time.perf_counter() - started
     started = time.perf_counter()
     candidate = np.asarray(

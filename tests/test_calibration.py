@@ -8,7 +8,7 @@ pytestmark = pytest.mark.skipif(importlib.util.find_spec("mlx") is None, reason=
 def test_block_gptq_emits_native_mxfp4_and_never_regresses_rtn() -> None:
     import mlx.core as mx
 
-    from jina_code_mlx.calibration import quantize_matrix_block_gptq_mxfp4
+    from calibrated_code_embeddings.calibration import quantize_matrix_block_gptq_mxfp4
 
     mx.random.seed(7)
     weight = mx.random.normal((5, 64)).astype(mx.float32)

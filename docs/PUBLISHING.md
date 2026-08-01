@@ -1,20 +1,25 @@
 # Publishing contract
 
-The calibration and native-serving code can be published under this repository's MIT
-license. The converted weights are derivative of `jinaai/jina-code-embeddings-1.5b` and must
-retain its `CC-BY-NC-4.0` license, attribution, upstream revision, and non-commercial terms.
-Do not imply that the MIT code license applies to model weights.
+Publish two model repositories per trained backbone:
 
-A public model repository should be labeled experimental and include:
+- the complete contrastively fine-tuned BF16 encoder;
+- the activation-calibrated block-GPTQ MXFP4 encoder for native MLX.
 
-- the pinned source revision and upstream attribution;
-- the exact MXFP4 E2M1/E8M0 format and 32-value group size;
-- the calibration corpus and token hashes, without publishing private source text;
-- BF16, native RTN, and calibrated results, including regressions;
-- the small TypeScript sample caveat;
-- direct MLX and OpenAI-compatible server usage;
-- the safetensors hash and quantization report.
+Native RTN MXFP4 is a required matched benchmark control but is not a release artifact by
+default. Nomic and the existing calibrated Jina model are external baselines and must not
+be described as architecture-matched controls.
 
-The current evidence supports “better than native RTN and close to BF16 overall, with a
-promising TypeScript result.” It does not support “better than BF16 generally.”
+Every public repository must contain:
 
+- the original LFM Open License v1.0 and LiquidAI attribution;
+- a prominent statement that the files were modified and are not an official LiquidAI
+  release;
+- the exact base model and revision;
+- the corpus receipt and train, validation, test, and calibration hashes;
+- training or quantization reports and the final safetensors SHA-256;
+- matched held-out results, including regressions and uncertainty;
+- direct Transformers or MLX usage matching the artifact type.
+
+Do not claim that calibrated MXFP4 beats BF16, Nomic, or Jina unless the held-out receipts
+support that exact comparison. The repository's MIT license applies to workbench code,
+not to LFM-derived weights.

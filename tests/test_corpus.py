@@ -1,13 +1,13 @@
 from pathlib import Path
 
-from jina_code_mlx.corpus import (
+from calibrated_code_embeddings.corpus import (
     Chunk,
     NgramDeduplicator,
     chunk_text,
     normalize_code,
     split_for,
 )
-from jina_code_mlx.model import prepare_input
+from calibrated_code_embeddings.model import prepare_input
 
 
 def make_chunk(identifier: str, text: str) -> Chunk:

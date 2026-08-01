@@ -221,13 +221,22 @@ def calibration_tokens(corpus: Path, tokenizer, samples: int, sequence_length: i
 
 def _source_body(model_path: Path):
     mx, _, _, _ = _mlx()
-    from mlx_lm.models.qwen2 import ModelArgs, Qwen2Model
     from transformers import AutoTokenizer
 
     config = json.loads((model_path / "config.json").read_text())
-    model = Qwen2Model(ModelArgs.from_dict(config))
     weights = mx.load(str(model_path / "model.safetensors"))
-    weights = {key: value for key, value in weights.items() if "rotary_emb.inv_freq" not in key}
+    if config.get("model_type") == "lfm2":
+        from .lfm2_encoder import build_lfm2_encoder, normalize_lfm2_weights
+
+        model = build_lfm2_encoder(config)
+        weights = normalize_lfm2_weights(dict(weights))
+    elif config.get("model_type") == "qwen2":
+        from mlx_lm.models.qwen2 import ModelArgs, Qwen2Model
+
+        model = Qwen2Model(ModelArgs.from_dict(config))
+        weights = {key: value for key, value in weights.items() if "rotary_emb.inv_freq" not in key}
+    else:
+        raise ValueError(f"unsupported model_type: {config.get('model_type')}")
     model.load_weights(list(weights.items()), strict=True)
     model.eval()
     tokenizer = AutoTokenizer.from_pretrained(model_path)
@@ -323,8 +332,17 @@ def _save_artifact(output: Path, source: Path, model, config: dict[str, object],
         metadata_files = (
             "vocab.json",
             "merges.txt",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "embedding_config.json",
             "config_sentence_transformers.json",
             "modules.json",
+            "modeling_lfm2_bidirectional.py",
+            "LICENSE",
+            "LICENSE.md",
+            "NOTICE",
+            "NOTICE.txt",
         )
         for name in metadata_files:
             if (source / name).exists():

@@ -1,51 +1,32 @@
-# Held-out benchmark results
+# Held-out benchmark protocol
 
-These results use all 949 examples in the untouched `contrib-v1` test split. Each query is
-ranked against every passage in the relevant slice. The canonical BF16, native MLX MXFP4
-round-to-nearest (RTN), and 32,768-token CUDA-calibrated block-GPTQ MXFP4 artifacts use the
-same model revision, tokenizer, prompts, last-token pooling, 1536 dimensions, and evaluation
-code.
+Results are populated only after both backbones finish training and all matched artifacts
+pass native MLX parity. The frozen test split contains 6,995 pairs and is never used for
+training, checkpoint selection, or MXFP4 calibration.
 
-## Overall
+For each 230M and 350M backbone, report:
 
-| Variant | Artifact | Peak MLX | MRR | R@5 | R@10 | Query/s | Passage/s | BF16 top-10 overlap |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Canonical BF16 | 3.09 GB | 3.56 GB | 0.58466 | 0.66807 | 0.73235 | 20.52 | 5.87 | 1.000 |
-| Native RTN MXFP4 | 1.17 GB | 2.05 GB | 0.56345 | 0.64700 | 0.70390 | 35.93 | 3.70 | 0.819 |
-| Calibrated block-GPTQ MXFP4 | 1.17 GB | 2.05 GB | 0.57833 | 0.66175 | 0.71549 | 24.88 | 3.70 | 0.851 |
+| Variant | Purpose |
+|---|---|
+| Trained BF16 | quality reference and public artifact |
+| Native MLX RTN MXFP4 | matched data-free quantization control |
+| Calibrated block-GPTQ MXFP4 | candidate public Apple artifact |
 
-The calibrated model reduces artifact size by 62.2% and measured peak MLX memory by 42.4%
-versus BF16. It recovers most of the RTN quality loss, but it does not beat BF16 overall.
-MXFP4 query throughput improves in this harness; long-passage throughput regresses, so no
-blanket speedup is claimed.
+Also report current production Nomic and the existing calibrated Jina code encoder as
+external baselines. Comparisons use identical query/passage pairs and retrieval metrics:
+MRR, Recall@1/5/10, NDCG@10, per-language slices, artifact size, MLX peak memory,
+throughput, embedding cosine drift from BF16, and top-10 retrieval overlap.
 
-## Language slices
+Required corpus receipts:
 
-| Language | Samples | BF16 MRR | RTN MRR | Calibrated MRR |
-|---|---:|---:|---:|---:|
-| Python | 434 | 0.68911 | 0.68454 | 0.68843 |
-| Rust | 249 | 0.72659 | 0.69627 | 0.71486 |
-| Metal | 124 | 0.19079 | 0.16678 | 0.18486 |
-| C++ | 110 | 0.47359 | 0.43903 | 0.45829 |
-| TypeScript | 22 | 0.60911 | 0.60811 | **0.63047** |
+- train: 42,626 rows, SHA-256
+  `426ebfaad34b14d7627ba6e668ae36e08e548c9d057b0edc208bcfa6fe527629`
+- validation: 5,319 rows, SHA-256
+  `9ac88b3138de4ca94c2ef3a87ccf19381fc76265c2bc9d65b4791983d0315096`
+- test: 6,995 rows, SHA-256
+  `9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315`
+- calibration: 4,096 rows, SHA-256
+  `2df9318fe7ca53aaa2c7f2c63dba09b626dadc6fa5674c61250f675143dd3dcd`
 
-Calibration beats RTN on every listed slice. It nearly matches BF16 on Python and beats BF16
-on this TypeScript slice, including Recall@1 (0.54545 vs 0.50000) and Recall@10 (0.90909 vs
-0.86364). In a paired comparison against BF16, calibrated MXFP4 improved four queries,
-regressed two, and tied sixteen. A paired bootstrap 95% interval for the MRR delta was
-`[-0.00576, +0.06939]`, with 76.0% of draws above zero. The sample is too small for a
-conclusive claim, so this remains a hypothesis to validate on a larger external corpus.
-
-## Reproducibility receipts
-
-- Canonical revision: `39aeb4fb9b60f930934c78ae5d749a46287c248a`
-- Test JSONL SHA-256: `8ca65a8b8fad6b166294bf3ba3e811dfef10bca9b3083de003a49f23d7d0ac27`
-- Calibration JSONL SHA-256: `3bc24ff6718944f15be98a93785fa04de388fe6fe45e3101ebe6e40d0abd1d6f`
-- Calibration token SHA-256: `1594ce4891fc875a15b5c0126b429ceeab9bd602c3a0d2c736d50ff69c765315`
-- Calibrated safetensors SHA-256: `9cadd568e6757e15358d960e4688bb0792a7edcd9889ef3d37f2361f4db6b756`
-- CUDA device: NVIDIA RTX A6000; Torch `2.13.0+cu130`
-- CUDA calibration time: 206.72 seconds; 196 matrices; 32,768 tokens
-- Aggregate activation-weighted improvement versus RTN: 42.47%
-
-Machine-readable benchmark receipts live under the ignored local `artifacts/benchmarks/`
-directory and are published under `benchmarks/` in the Hugging Face model repository.
+The model card must distinguish measured results from hypotheses. A per-language win,
+especially on a small slice, is not evidence of general superiority.

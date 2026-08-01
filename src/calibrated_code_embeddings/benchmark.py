@@ -11,7 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .model import JinaCodeMLX
+from .model import load_mlx_embedding_model
 
 
 def load_rows(path: Path, limit: int, language: str | None = None) -> list[dict[str, object]]:
@@ -47,7 +47,7 @@ def benchmark(
     model_path: Path, corpus: Path, limit: int, language: str | None = None
 ) -> dict[str, object]:
     rows = load_rows(corpus, limit, language)
-    model = JinaCodeMLX(model_path)
+    model = load_mlx_embedding_model(model_path)
     started = time.perf_counter()
     queries = np.asarray(
         model.encode([str(row["query"]) for row in rows], input_type="query").vectors,
@@ -56,7 +56,10 @@ def benchmark(
     query_seconds = time.perf_counter() - started
     started = time.perf_counter()
     passages = np.asarray(
-        model.encode([str(row["text"]) for row in rows], input_type="passage").vectors,
+        model.encode(
+            [str(row.get("passage", row.get("text", ""))) for row in rows],
+            input_type="passage",
+        ).vectors,
         dtype=np.float32,
     )
     passage_seconds = time.perf_counter() - started

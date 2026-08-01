@@ -130,7 +130,7 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--revision", required=True)
+    parser.add_argument("--revision")
     parser.add_argument("--corpus", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=64)
@@ -150,11 +150,17 @@ def main() -> None:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable")
-    source = Path(snapshot_download(args.model, revision=args.revision))
-    tokenizer = AutoTokenizer.from_pretrained(source)
+    requested_model = Path(args.model).expanduser()
+    source = (
+        requested_model.resolve()
+        if requested_model.exists()
+        else Path(snapshot_download(args.model, revision=args.revision))
+    )
+    tokenizer = AutoTokenizer.from_pretrained(source, trust_remote_code=True)
     token_array = calibration_tokens(args.corpus, tokenizer, args.samples, args.sequence_length)
     model = AutoModel.from_pretrained(
         source,
+        trust_remote_code=True,
         dtype=torch.bfloat16,
         attn_implementation="sdpa",
     ).cuda()
@@ -184,7 +190,7 @@ def main() -> None:
             batch = torch.as_tensor(
                 token_array[start : start + args.batch_size], device="cuda", dtype=torch.long
             )
-            model(input_ids=batch, use_cache=False)
+            model(input_ids=batch, attention_mask=torch.ones_like(batch), use_cache=False)
     for handle in handles:
         handle.remove()
 
@@ -262,8 +268,17 @@ def main() -> None:
         for name in (
             "vocab.json",
             "merges.txt",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "embedding_config.json",
             "config_sentence_transformers.json",
             "modules.json",
+            "modeling_lfm2_bidirectional.py",
+            "LICENSE",
+            "LICENSE.md",
+            "NOTICE",
+            "NOTICE.txt",
         ):
             if (source / name).exists():
                 shutil.copy2(source / name, temporary / name)

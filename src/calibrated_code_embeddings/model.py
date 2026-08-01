@@ -1,0 +1,187 @@
+"""Direct native MLX inference for supported code embedding models."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from .corpus import PASSAGE_PREFIX, QUERY_PREFIX
+
+InputType = Literal["query", "passage", "raw"]
+
+
+def prepare_input(text: str, input_type: InputType) -> str:
+    if input_type == "query":
+        return QUERY_PREFIX + text
+    if input_type == "passage":
+        return PASSAGE_PREFIX + text
+    if input_type == "raw":
+        return text
+    raise ValueError(f"unsupported input type: {input_type}")
+
+
+@dataclass(frozen=True)
+class EmbeddingBatch:
+    vectors: list[list[float]]
+    token_count: int
+
+
+class JinaCodeMLX:
+    """Canonical Jina Qwen2 body with last-token pooling and L2 normalization."""
+
+    dimensions = 1536
+
+    def __init__(self, model_path: str | Path) -> None:
+        try:
+            import mlx.core as mx
+            import mlx.nn as nn
+            from mlx_lm.models.qwen2 import ModelArgs, Qwen2Model
+            from transformers import AutoTokenizer
+        except ImportError as error:  # pragma: no cover - exercised in MLX environment
+            raise RuntimeError("install the 'mlx' optional dependency") from error
+
+        model_path = Path(model_path)
+        self.mx = mx
+        self.config = json.loads((model_path / "config.json").read_text())
+        self.model = Qwen2Model(ModelArgs.from_dict(self.config))
+        weights = mx.load(str(model_path / "model.safetensors"))
+        weights = {
+            key: value
+            for key, value in weights.items()
+            if "self_attn.rotary_emb.inv_freq" not in key
+        }
+        if quantization := self.config.get("quantization"):
+            nn.quantize(
+                self.model,
+                group_size=quantization["group_size"],
+                bits=quantization["bits"],
+                mode=quantization["mode"],
+                class_predicate=lambda path, _module: f"{path}.scales" in weights,
+            )
+        self.model.load_weights(list(weights.items()), strict=True)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path)
+        self.model.eval()
+        if self.config.get("hidden_size") != self.dimensions:
+            raise ValueError(
+                f"expected {self.dimensions} dimensions, got {self.config.get('hidden_size')}"
+            )
+        mx.eval(self.model.parameters())
+
+    def encode(
+        self,
+        texts: Sequence[str],
+        *,
+        input_type: InputType = "raw",
+        truncate: int = 8192,
+    ) -> EmbeddingBatch:
+        mx = self.mx
+        vectors: list[list[float]] = []
+        token_count = 0
+        for text in texts:
+            prepared = prepare_input(text, input_type)
+            tokens = self.tokenizer.encode(prepared, add_special_tokens=True)
+            if not tokens:
+                raise ValueError("cannot embed an empty token sequence")
+            tokens = tokens[:truncate]
+            hidden = self.model(mx.array([tokens]))
+            vector = hidden[0, -1].astype(mx.float32)
+            vector = vector / mx.maximum(mx.linalg.norm(vector), 1e-12)
+            mx.eval(vector)
+            vectors.append(vector.tolist())
+            token_count += len(tokens)
+        return EmbeddingBatch(vectors=vectors, token_count=token_count)
+
+
+class Lfm2CodeMLX:
+    """Bidirectional LFM2.5 encoder with masked mean pooling and normalization."""
+
+    def __init__(self, model_path: str | Path) -> None:
+        try:
+            import mlx.core as mx
+            import mlx.nn as nn
+            from transformers import AutoTokenizer
+        except ImportError as error:  # pragma: no cover
+            raise RuntimeError("install the 'mlx' optional dependency") from error
+
+        from .lfm2_encoder import build_lfm2_encoder, normalize_lfm2_weights
+
+        model_path = Path(model_path)
+        self.mx = mx
+        self.config = json.loads((model_path / "config.json").read_text())
+        embedding_config_path = model_path / "embedding_config.json"
+        self.embedding_config = (
+            json.loads(embedding_config_path.read_text())
+            if embedding_config_path.exists()
+            else {"query_prefix": "query: ", "passage_prefix": "passage: "}
+        )
+        self.dimensions = int(self.config["hidden_size"])
+        self.model = build_lfm2_encoder(self.config)
+        weights = normalize_lfm2_weights(dict(mx.load(str(model_path / "model.safetensors"))))
+        if quantization := self.config.get("quantization"):
+            nn.quantize(
+                self.model,
+                group_size=quantization["group_size"],
+                bits=quantization["bits"],
+                mode=quantization["mode"],
+                class_predicate=lambda path, _module: f"{path}.scales" in weights,
+            )
+        self.model.load_weights(list(weights.items()), strict=True)
+        self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
+        self.model.eval()
+        mx.eval(self.model.parameters())
+
+    def _prepare(self, text: str, input_type: InputType) -> str:
+        if input_type == "query":
+            return str(self.embedding_config["query_prefix"]) + text
+        if input_type == "passage":
+            return str(self.embedding_config["passage_prefix"]) + text
+        if input_type == "raw":
+            return text
+        raise ValueError(f"unsupported input type: {input_type}")
+
+    def encode(
+        self,
+        texts: Sequence[str],
+        *,
+        input_type: InputType = "raw",
+        truncate: int = 8192,
+    ) -> EmbeddingBatch:
+        mx = self.mx
+        vectors = []
+        token_count = 0
+        batch_size = 16
+        for start in range(0, len(texts), batch_size):
+            prepared = [
+                self._prepare(text, input_type) for text in texts[start : start + batch_size]
+            ]
+            encoded = self.tokenizer(
+                prepared,
+                padding=True,
+                truncation=True,
+                max_length=truncate,
+                return_tensors="np",
+            )
+            input_ids = mx.array(encoded["input_ids"])
+            mask = mx.array(encoded["attention_mask"]).astype(mx.bool_)
+            hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)
+            float_mask = mask[..., None].astype(mx.float32)
+            pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(mx.sum(float_mask, axis=1), 1)
+            pooled = pooled / mx.maximum(mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
+            mx.eval(pooled)
+            vectors.extend(pooled.tolist())
+            token_count += int(mx.sum(mask).item())
+        return EmbeddingBatch(vectors=vectors, token_count=token_count)
+
+
+def load_mlx_embedding_model(model_path: str | Path):
+    """Load a supported artifact based on its configuration."""
+    path = Path(model_path)
+    config = json.loads((path / "config.json").read_text())
+    if config.get("model_type") == "lfm2":
+        return Lfm2CodeMLX(path)
+    if config.get("model_type") == "qwen2":
+        return JinaCodeMLX(path)
+    raise ValueError(f"unsupported model_type: {config.get('model_type')}")

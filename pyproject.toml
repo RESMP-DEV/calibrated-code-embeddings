@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "jina-code-mlx"
+name = "calibrated-code-embeddings"
 version = "0.1.0"
-description = "Reproducible code corpus, calibrated MXFP4 conversion, and native MLX serving for Jina Code Embeddings"
+description = "Train code embedding models and produce calibrated native MLX MXFP4 artifacts"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -21,19 +21,28 @@ mlx = [
   "uvicorn>=0.35",
 ]
 reference = ["torch>=2.8", "transformers>=5.0"]
+data = ["duckdb>=1.4", "huggingface-hub>=1.0"]
+train = [
+  "safetensors>=0.6",
+  "torch>=2.8",
+  "transformers>=5.12",
+]
 
 [project.scripts]
-jina-code-corpus = "jina_code_mlx.corpus:main"
-jina-code-calibrate = "jina_code_mlx.calibration:main"
-jina-code-benchmark = "jina_code_mlx.benchmark:main"
-jina-code-benchmark-suite = "jina_code_mlx.benchmark_suite:main"
-jina-code-cuda-calibrate = "jina_code_mlx.cuda_calibration:main"
-jina-code-parity = "jina_code_mlx.parity:main"
-jina-code-rtn = "jina_code_mlx.rtn:main"
-jina-code-serve = "jina_code_mlx.server:main"
+code-embedding-corpus = "calibrated_code_embeddings.corpus:main"
+code-embedding-sources = "calibrated_code_embeddings.source_repos:main"
+code-embedding-multisource = "calibrated_code_embeddings.multisource:main"
+code-embedding-train = "calibrated_code_embeddings.train:main"
+code-embedding-calibrate = "calibrated_code_embeddings.calibration:main"
+code-embedding-benchmark = "calibrated_code_embeddings.benchmark:main"
+code-embedding-benchmark-suite = "calibrated_code_embeddings.benchmark_suite:main"
+code-embedding-cuda-calibrate = "calibrated_code_embeddings.cuda_calibration:main"
+code-embedding-parity = "calibrated_code_embeddings.parity:main"
+code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
+code-embedding-serve = "calibrated_code_embeddings.server:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/jina_code_mlx"]
+packages = ["src/calibrated_code_embeddings"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

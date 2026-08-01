@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 
 from .benchmark import load_rows, metrics
-from .model import JinaCodeMLX
+from .model import load_mlx_embedding_model
 
 
 def artifact_bytes(path: Path) -> int:
@@ -57,7 +57,7 @@ def top_k_overlap(
 def run(args: argparse.Namespace) -> dict[str, object]:
     rows = load_rows(args.corpus, args.limit)
     languages = np.asarray([str(row["language"]) for row in rows])
-    model = JinaCodeMLX(args.model)
+    model = load_mlx_embedding_model(args.model)
     started = time.perf_counter()
     queries = np.asarray(
         model.encode([str(row["query"]) for row in rows], input_type="query").vectors,
@@ -66,7 +66,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     query_seconds = time.perf_counter() - started
     started = time.perf_counter()
     passages = np.asarray(
-        model.encode([str(row["text"]) for row in rows], input_type="passage").vectors,
+        model.encode(
+            [str(row.get("passage", row.get("text", ""))) for row in rows],
+            input_type="passage",
+        ).vectors,
         dtype=np.float32,
     )
     passage_seconds = time.perf_counter() - started

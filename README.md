@@ -1,46 +1,67 @@
-# Jina Code MLX
+# Calibrated Code Embeddings
 
-An isolated workbench for producing a code-focused calibration and retrieval corpus from
-AlphaHENG `contrib`, converting the canonical Jina Code Embeddings 1.5B BF16 checkpoint to
-native MLX, calibrating MXFP4 weights, and serving embeddings without LM Studio.
+An end-to-end workbench for training code-retrieval encoders and producing calibrated,
+native MLX MXFP4 artifacts. The first release fine-tunes LiquidAI's bidirectional
+LFM2.5 Encoder 230M and 350M backbones with symmetric in-batch InfoNCE, then compares
+their BF16, native round-to-nearest (RTN), and activation-calibrated block-GPTQ MXFP4
+variants on one untouched multilingual retrieval test set.
 
-The first stage is dependency-free:
+The corpus combines a pinned CodeSearchNet snapshot with pinned, permissively licensed
+TypeScript, JavaScript, Rust, C++, Python, Go, and Java repositories. Exact and token
+8-gram near-duplicates are removed with test-before-validation-before-train precedence.
+Every generated dataset and model includes hashes and provenance receipts.
 
-```bash
-uv run jina-code-corpus build \
-  --source /Users/kearm/AlphaHENG/contrib \
-  --output data/contrib-v1
-```
-
-The calibrated weights, model card, source, and machine-readable benchmark receipts are
-published at
-[`RESMP-DEV/jina-code-embeddings-1.5b-mxfp4-block-gptq`](https://huggingface.co/RESMP-DEV/jina-code-embeddings-1.5b-mxfp4-block-gptq).
-
-The builder scans only source-like files, ignores build/vendor/cache trees, normalizes and
-chunks code, balances samples by repository and language, removes exact duplicates, finds
-near duplicates using token N-grams, and assigns whole duplicate clusters to deterministic
-calibration/validation/test splits. It writes JSONL datasets plus a provenance receipt.
-
-Jina retrieval inputs use the model's canonical prefixes:
-
-- query: `Find the most relevant code snippet given the following query:\n`
-- passage: `Candidate code snippet:\n`
-
-Quantization and serving are intentionally gated on Torch-to-MLX BF16 parity and held-out
-retrieval measurements. A calibrated model is not called better until it beats the controls.
-
-See [held-out benchmark results](docs/BENCHMARKS.md) and the
-[publishing contract](docs/PUBLISHING.md). The code is MIT-licensed. Converted Jina weights
-remain subject to the upstream `CC-BY-NC-4.0` license.
-
-The required matched comparison is:
+## Build the corpus
 
 ```bash
-jina-code-rtn --model "$BF16_MODEL" --output artifacts/jina-code-rtn-mxfp4
-jina-code-calibrate --model "$BF16_MODEL" --corpus data/contrib-v1/calibration.jsonl \
-  --output artifacts/jina-code-calibrated-mxfp4
-jina-code-benchmark --model "$BF16_MODEL" --corpus data/contrib-v1/test.jsonl
-jina-code-benchmark --model artifacts/jina-code-rtn-mxfp4 --corpus data/contrib-v1/test.jsonl
-jina-code-benchmark --model artifacts/jina-code-calibrated-mxfp4 \
-  --corpus data/contrib-v1/test.jsonl
+uv sync --extra data --extra dev
+code-embedding-sources \
+  --destination /path/to/source-repos
+code-embedding-multisource \
+  --local-source /path/to/source-repos \
+  --codesearchnet-root /path/to/code-search-net \
+  --output /path/to/corpus-v1
 ```
+
+The exact upstream repositories and revisions are in `sources/repos.json`. CodeSearchNet
+is pinned in `multisource.py`; use that revision when materializing the local Parquet
+snapshot.
+
+## Train and quantize
+
+```bash
+uv sync --extra train
+code-embedding-train \
+  --model LiquidAI/LFM2.5-Encoder-230M \
+  --revision 0b649ad0c684378b03d4d8304f7577a662ab89bc \
+  --train /path/to/corpus-v1/train.jsonl \
+  --validation /path/to/corpus-v1/validation.jsonl \
+  --output artifacts/LFM2.5-Encoder-230M-Code-BF16
+
+code-embedding-cuda-calibrate \
+  --model artifacts/LFM2.5-Encoder-230M-Code-BF16 \
+  --corpus /path/to/corpus-v1/calibration.jsonl \
+  --output artifacts/LFM2.5-Encoder-230M-Code-MXFP4-GPTQ
+```
+
+The CUDA calibrator computes an exact 32-by-32 activation Hessian within each native
+MXFP4 group, performs GPTQ error propagation, searches nearby E8M0 scales, and always
+retains native RTN as a per-group fallback. The result remains standard MLX
+`mode="mxfp4"`, group size 32, with E2M1 values and E8M0 scales.
+
+## Run natively on Apple Silicon
+
+```bash
+uv sync --extra mlx
+CODE_EMBEDDING_MODEL_PATH=/path/to/model \
+CODE_EMBEDDING_MODEL_NAME=lfm25-code-mxfp4 \
+code-embedding-serve --port 1235
+```
+
+This is a direct MLX OpenAI-compatible embeddings service; LM Studio is not involved.
+The native bidirectional LFM2.5 body uses non-causal attention, centered short
+convolutions, attention-mask mean pooling, and L2 normalization.
+
+See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
+contract. Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
+Open License v1.0 and its attribution and commercial-use conditions.

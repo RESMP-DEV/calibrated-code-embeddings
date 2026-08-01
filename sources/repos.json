@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "repositories": [
+    {"name": "typescript", "url": "https://github.com/microsoft/TypeScript.git", "revision": "b465fdbfe175304d9b977da137b2c178ae1091d3", "license": "Apache-2.0", "split": "train"},
+    {"name": "trpc", "url": "https://github.com/trpc/trpc.git", "revision": "dfbafa8ef178a5a3d23ef9461caa9494b3ef7f95", "license": "MIT", "split": "validation"},
+    {"name": "deno", "url": "https://github.com/denoland/deno.git", "revision": "fbe07f1a79d4bd8142ada44b562c8dd14e005149", "license": "MIT", "split": "test"},
+    {"name": "tokio", "url": "https://github.com/tokio-rs/tokio.git", "revision": "108d6d3dc038332af2af83957748333091e35b3f", "license": "MIT OR Apache-2.0", "split": "train"},
+    {"name": "serde", "url": "https://github.com/serde-rs/serde.git", "revision": "747814f7d5fbab872df3b02f070c165b91bde062", "license": "MIT OR Apache-2.0", "split": "test"},
+    {"name": "fmt", "url": "https://github.com/fmtlib/fmt.git", "revision": "e2243a6a7f4a8c09e9233a253f3d1f71e45d8cef", "license": "MIT", "split": "train"},
+    {"name": "nlohmann-json", "url": "https://github.com/nlohmann/json.git", "revision": "2222d386c905e6a6ebf73c61571a8a2cf196e843", "license": "MIT", "split": "test"},
+    {"name": "express", "url": "https://github.com/expressjs/express.git", "revision": "a3714473feb3d2908add734d340e7755fd85e0a3", "license": "MIT", "split": "validation"},
+    {"name": "flask", "url": "https://github.com/pallets/flask.git", "revision": "6a2f545bfd8ed31e19066a299296917e034aca58", "license": "BSD-3-Clause", "split": "validation"},
+    {"name": "requests", "url": "https://github.com/psf/requests.git", "revision": "414f0513c33883adf6f2b46901d4f0b38a455851", "license": "Apache-2.0", "split": "test"},
+    {"name": "gin", "url": "https://github.com/gin-gonic/gin.git", "revision": "34dac209ffb6ef85cc78c5d217bbb7ad001d68fd", "license": "MIT", "split": "validation"},
+    {"name": "guava", "url": "https://github.com/google/guava.git", "revision": "76ebb1577a472e722b455931973173e3f5471abb", "license": "Apache-2.0", "split": "test"}
+  ]
+}
