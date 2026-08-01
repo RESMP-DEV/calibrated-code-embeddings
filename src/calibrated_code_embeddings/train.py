@@ -140,17 +140,57 @@ def batches(rows, batch_size, seed):
             yield [rows[index] for index in indices]
 
 
+def symmetric_logit_kl(student_logits, teacher_logits, temperature, torch, F):
+    teacher_probabilities = F.softmax(teacher_logits / temperature, dim=-1)
+    query_to_passage = F.kl_div(
+        F.log_softmax(student_logits / temperature, dim=-1),
+        teacher_probabilities,
+        reduction="batchmean",
+    )
+    passage_to_query = F.kl_div(
+        F.log_softmax(student_logits.T / temperature, dim=-1),
+        F.softmax(teacher_logits.T / temperature, dim=-1),
+        reduction="batchmean",
+    )
+    return (query_to_passage + passage_to_query) * (temperature**2) / 2
+
+
+def masked_reranker_kl(student_logits, teacher_logits, temperature, torch, F):
+    losses = []
+    for row in range(student_logits.shape[0]):
+        mask = torch.isfinite(teacher_logits[row])
+        if int(mask.sum().item()) < 2:
+            continue
+        losses.append(
+            F.kl_div(
+                F.log_softmax(student_logits[row, mask] / temperature, dim=-1),
+                F.softmax(teacher_logits[row, mask] / temperature, dim=-1),
+                reduction="sum",
+            )
+            * (temperature**2)
+        )
+    if not losses:
+        return student_logits.new_zeros(())
+    return torch.stack(losses).mean()
+
+
 def save_artifact(model, tokenizer, output: Path, source: Path, receipt: dict[str, object]) -> None:
     temporary = output.with_name(f".{output.name}.tmp-{os.getpid()}")
     temporary.mkdir(parents=True)
     try:
         model.save_pretrained(temporary, safe_serialization=True)
         tokenizer.save_pretrained(temporary)
+        training_method = (
+            "with supervised contrastive training plus Qwen similarity- and reranker-logit "
+            "distillation"
+            if receipt["algorithm"] == "qwen_similarity_and_reranker_logit_distillation"
+            else "with supervised contrastive training"
+        )
         (temporary / "MODIFICATIONS.md").write_text(
             "# Modifications by RESMP.DEV\n\n"
             "This is a derivative of the identified LiquidAI LFM2.5 Encoder checkpoint, "
             "not an official LiquidAI release. RESMP.DEV removed the masked-language-model "
-            "head and contrastively fine-tuned the complete encoder body for code retrieval "
+            f"head and fine-tuned the complete encoder body for code retrieval {training_method} "
             "using the procedure and corpus hashes in `training_report.json`. The resulting "
             "weights are stored in BF16.\n"
         )
@@ -238,6 +278,11 @@ def main() -> None:
     parser.add_argument("--weight-decay", type=float, default=0.1)
     parser.add_argument("--warmup-ratio", type=float, default=0.1)
     parser.add_argument("--temperature", type=float, default=0.05)
+    parser.add_argument("--distillation-targets", type=Path)
+    parser.add_argument("--distillation-temperature", type=float, default=1.0)
+    parser.add_argument("--infonce-weight", type=float, default=1.0)
+    parser.add_argument("--similarity-kl-weight", type=float, default=1.0)
+    parser.add_argument("--reranker-kl-weight", type=float, default=0.5)
     parser.add_argument("--validation-limit", type=int, default=3000)
     parser.add_argument("--train-limit", type=int, default=0, help="zero means all rows")
     parser.add_argument(
@@ -251,6 +296,7 @@ def main() -> None:
     if args.output.exists():
         raise FileExistsError(f"refusing to overwrite {args.output}")
 
+    import numpy as np
     import torch
     import torch.nn.functional as F
     from huggingface_hub import snapshot_download
@@ -284,6 +330,13 @@ def main() -> None:
 
     source_train_rows = load_rows(args.train, args.train_limit or None)
     train_rows = balance_languages(source_train_rows, args.rows_per_language, args.seed)
+    targets = None
+    target_row_positions = None
+    if args.distillation_targets:
+        from .distillation import load_targets
+
+        targets = load_targets(args.distillation_targets, train_rows, args.train)
+        target_row_positions = {pair_id: index for index, pair_id in enumerate(targets.row_ids)}
     validation_rows = load_rows(args.validation, args.validation_limit)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
@@ -304,11 +357,26 @@ def main() -> None:
     update = 0
     for epoch in range(args.epochs):
         running_loss = 0.0
+        running_infonce_loss = 0.0
+        running_similarity_kl = 0.0
+        running_reranker_kl = 0.0
         micro_steps = 0
         model.train()
-        for batch_index, batch_rows in enumerate(
-            batches(train_rows, args.batch_size, args.seed + epoch), start=1
-        ):
+        if targets is None:
+            epoch_batches = list(batches(train_rows, args.batch_size, args.seed + epoch))
+        else:
+            from .distillation import hard_negative_batches
+
+            epoch_batches = [
+                [train_rows[index] for index in indices]
+                for indices in hard_negative_batches(
+                    len(train_rows),
+                    targets.reranker_candidates,
+                    args.batch_size,
+                    args.seed + epoch,
+                )
+            ]
+        for batch_index, batch_rows in enumerate(epoch_batches, start=1):
             query_batch = tokenize(
                 [QUERY_PREFIX + str(item["query"]) for item in batch_rows],
                 tokenizer,
@@ -328,10 +396,61 @@ def main() -> None:
                 passage_vectors = mean_pool(passage_hidden, passage_batch["attention_mask"], torch)
                 logits = query_vectors @ passage_vectors.T / args.temperature
                 labels = torch.arange(logits.shape[0], device=device)
-                loss = (F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)) / 2
+                infonce_loss = (
+                    F.cross_entropy(logits, labels) + F.cross_entropy(logits.T, labels)
+                ) / 2
+                loss = infonce_loss * args.infonce_weight
+                similarity_kl = logits.new_zeros(())
+                reranker_kl = logits.new_zeros(())
+                if targets is not None:
+                    assert target_row_positions is not None
+                    target_indices = np.asarray(
+                        [target_row_positions[str(item["pair_id"])] for item in batch_rows]
+                    )
+                    teacher_similarity = torch.from_numpy(
+                        np.asarray(
+                            targets.similarity_logits[np.ix_(target_indices, target_indices)]
+                        ).copy()
+                    ).to(device)
+                    similarity_kl = symmetric_logit_kl(
+                        logits,
+                        teacher_similarity,
+                        args.distillation_temperature,
+                        torch,
+                        F,
+                    )
+                    local_positions = {
+                        int(global_index): local_index
+                        for local_index, global_index in enumerate(target_indices)
+                    }
+                    teacher_reranker = torch.full_like(logits, float("nan"))
+                    for local_row, global_row in enumerate(target_indices):
+                        for candidate, score in zip(
+                            targets.reranker_candidates[int(global_row)],
+                            targets.reranker_logits[int(global_row)],
+                            strict=True,
+                        ):
+                            local_column = local_positions.get(int(candidate))
+                            if local_column is not None:
+                                teacher_reranker[local_row, local_column] = float(score)
+                    reranker_kl = masked_reranker_kl(
+                        logits,
+                        teacher_reranker,
+                        args.distillation_temperature,
+                        torch,
+                        F,
+                    )
+                    loss = (
+                        loss
+                        + similarity_kl * args.similarity_kl_weight
+                        + reranker_kl * args.reranker_kl_weight
+                    )
                 loss = loss / args.gradient_accumulation
             loss.backward()
             running_loss += loss.item() * args.gradient_accumulation
+            running_infonce_loss += infonce_loss.item()
+            running_similarity_kl += similarity_kl.item()
+            running_reranker_kl += reranker_kl.item()
             micro_steps += 1
             if batch_index % args.gradient_accumulation == 0 or batch_index == batches_per_epoch:
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
@@ -346,6 +465,9 @@ def main() -> None:
                                 "epoch": epoch + 1,
                                 "update": update,
                                 "loss": running_loss / micro_steps,
+                                "infonce_loss": running_infonce_loss / micro_steps,
+                                "similarity_kl": running_similarity_kl / micro_steps,
+                                "reranker_kl": running_reranker_kl / micro_steps,
                                 "learning_rate": scheduler.get_last_lr()[0],
                             }
                         ),
@@ -353,6 +475,10 @@ def main() -> None:
                     )
         metrics = retrieval_metrics(model, tokenizer, validation_rows, args, device, torch)
         metrics.update({"epoch": epoch + 1, "train_loss": running_loss / micro_steps})
+        if targets is not None:
+            metrics["train_infonce_loss"] = running_infonce_loss / micro_steps
+            metrics["train_similarity_kl"] = running_similarity_kl / micro_steps
+            metrics["train_reranker_kl"] = running_reranker_kl / micro_steps
         history.append(metrics)
         print(json.dumps(metrics), flush=True)
         if metrics["mrr"] > best_mrr:
@@ -364,7 +490,11 @@ def main() -> None:
     model.load_state_dict(best_state)
     receipt = {
         "schema_version": 1,
-        "algorithm": "symmetric_in_batch_infonce",
+        "algorithm": (
+            "qwen_similarity_and_reranker_logit_distillation"
+            if targets is not None
+            else "symmetric_in_batch_infonce"
+        ),
         "source_model": args.model,
         "source_revision": args.revision,
         "train_sha256": sha256_file(args.train),
@@ -375,6 +505,18 @@ def main() -> None:
             sorted(Counter(str(row["language"]) for row in train_rows).items())
         ),
         "validation_rows": len(validation_rows),
+        "distillation": (
+            {
+                "target_identity": targets.receipt["identity"],
+                "target_receipt_sha256": sha256_file(targets.root / "receipt.json"),
+                "embedding_model": targets.receipt["embedding_model"],
+                "embedding_revision": targets.receipt["embedding_revision"],
+                "reranker_model": targets.receipt["reranker_model"],
+                "reranker_revision": targets.receipt["reranker_revision"],
+            }
+            if targets is not None
+            else None
+        ),
         "configuration": {
             key: str(value) if isinstance(value, Path) else value
             for key, value in vars(args).items()

@@ -59,6 +59,28 @@ student embedding spaces to share a dimension or orientation. Distillation tempe
 and loss weights are selected on validation only. The frozen test set remains untouched
 until a final candidate is chosen.
 
+`code-embedding-distillation-targets` implements this contract. It writes the full
+float32 query-to-passage similarity-logit matrix, row identities, teacher embeddings,
+hard-negative indices, and raw Qwen reranker `yes - no` logit differences into a
+content-addressed directory. Every binary is SHA-256-bound by `receipt.json`. Training
+refuses a cache whose corpus hash, row order, or file hashes differ and uses
+hard-negative-aware batches so the sparse cross-encoder logits are actually present in
+the student listwise KL objective.
+
+```bash
+code-embedding-distillation-targets \
+  --train corpus/train.jsonl \
+  --output-root targets
+
+code-embedding-train \
+  --model LiquidAI/LFM2.5-Encoder-350M \
+  --revision b886781f7c6f10ca9b7096e21b83e30a073c2f39 \
+  --train corpus/train.jsonl \
+  --validation corpus/validation.jsonl \
+  --distillation-targets targets/<receipt-identity> \
+  --output models/LFM2.5-Encoder-350M-Code-Distilled-BF16
+```
+
 ## Acceptance
 
 - compare both 230M and 350M students with matched seeds and training rows;

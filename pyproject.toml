@@ -23,6 +23,7 @@ mlx = [
 reference = ["torch>=2.8", "transformers>=5.0"]
 data = ["duckdb>=1.4", "huggingface-hub>=1.0", "numpy>=2.0"]
 train = [
+  "numpy>=2.0",
   "safetensors>=0.6",
   "torch>=2.8",
   "transformers>=5.12",
@@ -39,6 +40,7 @@ code-embedding-corpus = "calibrated_code_embeddings.corpus:main"
 code-embedding-sources = "calibrated_code_embeddings.source_repos:main"
 code-embedding-multisource = "calibrated_code_embeddings.multisource:main"
 code-embedding-train = "calibrated_code_embeddings.train:main"
+code-embedding-distillation-targets = "calibrated_code_embeddings.distillation:main"
 code-embedding-torch-benchmark = "calibrated_code_embeddings.torch_benchmark:main"
 code-embedding-calibrate = "calibrated_code_embeddings.calibration:main"
 code-embedding-benchmark = "calibrated_code_embeddings.benchmark:main"
