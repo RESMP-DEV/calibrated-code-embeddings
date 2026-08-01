@@ -19,6 +19,15 @@ def _read(path: Path) -> dict[str, object]:
     return json.loads(path.read_text())
 
 
+def stage_artifact(source: Path, release_root: Path) -> Path:
+    destination = release_root / source.name
+    if destination.exists():
+        raise FileExistsError(f"refusing to overwrite staged release {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source, destination)
+    return destination
+
+
 def _metric_row(label: str, result: dict[str, object]) -> str:
     slices = result["slices"]
     assert isinstance(slices, dict)
@@ -208,6 +217,7 @@ is separately MIT licensed.
 
 def assemble(
     artifacts: Path,
+    release_root: Path,
     benchmarks: Path,
     corpus_receipt: Path,
     source_receipt: Path,
@@ -242,7 +252,8 @@ def assemble(
         cuda_result = _read(cuda_path)
         bootstrap = _read(bootstrap_path)
         for variant in ("BF16", "MXFP4-GPTQ", "MXFP8-GPTQ"):
-            artifact = artifacts / f"LFM2.5-Encoder-{size}-Code-{variant}"
+            source_artifact = artifacts / f"LFM2.5-Encoder-{size}-Code-{variant}"
+            artifact = stage_artifact(source_artifact, release_root)
             shutil.copy2(corpus_receipt, artifact / "corpus_receipt.json")
             shutil.copy2(source_receipt, artifact / "source_receipt.json")
             destination = artifact / "benchmarks"
@@ -260,12 +271,14 @@ def assemble(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, default=Path("artifacts"))
+    parser.add_argument("--release-root", type=Path, required=True)
     parser.add_argument("--benchmarks", type=Path, required=True)
     parser.add_argument("--corpus-receipt", type=Path, required=True)
     parser.add_argument("--source-receipt", type=Path, required=True)
     args = parser.parse_args()
     for artifact in assemble(
         args.artifacts,
+        args.release_root,
         args.benchmarks,
         args.corpus_receipt,
         args.source_receipt,

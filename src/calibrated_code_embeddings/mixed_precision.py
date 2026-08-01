@@ -9,6 +9,13 @@ import shutil
 from pathlib import Path
 
 
+def normalized_weight_name(name: str) -> str:
+    for prefix in ("model.lfm2.", "lfm2.", "model."):
+        if name.startswith(prefix):
+            return name.removeprefix(prefix)
+    return name
+
+
 def build_mixed_precision(
     bf16_path: Path,
     quantized_path: Path,
@@ -30,20 +37,28 @@ def build_mixed_precision(
     )
     bf16 = dict(mx.load(str(bf16_path / "model.safetensors")))
     weights = dict(mx.load(str(quantized_path / "model.safetensors")))
+    quantized_names = {normalized_weight_name(name): name for name in weights}
     restored = []
     for name, value in bf16.items():
         if not name.endswith(".weight"):
             continue
-        in_kept_layer = any(name.startswith(f"layers.{layer}.") for layer in kept_layers)
-        matches_pattern = any(pattern in name for pattern in keep_patterns)
+        normalized = normalized_weight_name(name)
+        in_kept_layer = any(
+            normalized.startswith(f"layers.{layer}.") for layer in kept_layers
+        )
+        matches_pattern = any(pattern in normalized for pattern in keep_patterns)
         if not in_kept_layer and not matches_pattern:
             continue
-        scale_name = name.removesuffix(".weight") + ".scales"
-        if scale_name not in weights:
+        weight_name = quantized_names.get(normalized)
+        scale_name = quantized_names.get(normalized.removesuffix(".weight") + ".scales")
+        if weight_name is None or scale_name is None:
             continue
-        weights[name] = value
+        weights[weight_name] = value
         del weights[scale_name]
-        restored.append(name.removesuffix(".weight"))
+        restored.append(normalized.removesuffix(".weight"))
+
+    if (kept_layers or keep_patterns) and not restored:
+        raise ValueError("requested BF16 restoration matched no quantized linear modules")
 
     temporary = output.with_name(f".{output.name}.tmp-{os.getpid()}")
     shutil.copytree(quantized_path, temporary)

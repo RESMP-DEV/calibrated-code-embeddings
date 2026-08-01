@@ -48,46 +48,73 @@ def request_embeddings(
     return np.asarray([item["embedding"] for item in ordered], dtype=np.float32)
 
 
-def encode(args, texts: list[str], kind: str) -> np.ndarray:
+def checkpoint_key(args: argparse.Namespace) -> str:
+    configuration = {
+        "schema_version": 1,
+        "url": args.url,
+        "model": args.model,
+        "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
+        "limit": args.limit,
+        "batch_size": args.batch_size,
+        "query_prefix": args.query_prefix,
+        "passage_prefix": args.passage_prefix,
+        "send_input_type": args.send_input_type,
+        "max_query_chars": args.max_query_chars,
+        "max_passage_chars": args.max_passage_chars,
+    }
+    payload = json.dumps(configuration, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def encode(args, texts: list[str], kind: str) -> tuple[np.ndarray, float, int]:
     prefix = args.query_prefix if kind == "query" else args.passage_prefix
     input_type = kind if args.send_input_type else None
-    checkpoint = args.output.with_suffix(args.output.suffix + ".parts")
+    checkpoint = args.output.with_suffix(args.output.suffix + ".parts") / checkpoint_key(args)
     checkpoint.mkdir(parents=True, exist_ok=True)
     vectors = []
+    request_seconds = 0.0
+    reused_batches = 0
     for start in range(0, len(texts), args.batch_size):
         part = checkpoint / f"{kind}-{start:08d}.npy"
-        if part.exists():
+        timing = part.with_suffix(".json")
+        if part.exists() and timing.exists():
             batch = np.load(part)
+            request_seconds += float(json.loads(timing.read_text())["request_seconds"])
+            reused_batches += 1
         else:
+            started = time.perf_counter()
             batch = request_embeddings(
                 args.url,
                 args.model,
                 [prefix + text for text in texts[start : start + args.batch_size]],
                 input_type=input_type,
             )
+            elapsed = time.perf_counter() - started
             np.save(part, batch)
+            timing.write_text(json.dumps({"request_seconds": elapsed}) + "\n")
+            request_seconds += elapsed
         expected = min(args.batch_size, len(texts) - start)
         if batch.ndim != 2 or batch.shape[0] != expected:
             raise ValueError(f"invalid checkpoint batch in {part}: {batch.shape}")
         vectors.append(batch)
     output = np.concatenate(vectors)
     norms = np.linalg.norm(output, axis=1, keepdims=True)
-    return output / np.maximum(norms, 1e-12)
+    return output / np.maximum(norms, 1e-12), request_seconds, reused_batches
 
 
 def run(args: argparse.Namespace) -> dict[str, object]:
     rows = load_rows(args.corpus, args.limit)
     languages = np.asarray([str(row["language"]) for row in rows])
-    started = time.perf_counter()
-    queries = encode(args, [str(row["query"])[: args.max_query_chars] for row in rows], "query")
-    query_seconds = time.perf_counter() - started
-    started = time.perf_counter()
-    passages = encode(
+    queries, query_seconds, query_reused = encode(
+        args,
+        [str(row["query"])[: args.max_query_chars] for row in rows],
+        "query",
+    )
+    passages, passage_seconds, passage_reused = encode(
         args,
         [str(row.get("passage", row.get("text", "")))[: args.max_passage_chars] for row in rows],
         "passage",
     )
-    passage_seconds = time.perf_counter() - started
     slices = {"all": metrics(queries @ passages.T)}
     counts = Counter(languages.tolist())
     for language in sorted(counts):
@@ -111,6 +138,11 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         "query_prefix": args.query_prefix,
         "passage_prefix": args.passage_prefix,
         "send_input_type": args.send_input_type,
+        "checkpoint_key": checkpoint_key(args),
+        "checkpoint_batches_reused": {
+            "query": query_reused,
+            "passage": passage_reused,
+        },
         "query_seconds": query_seconds,
         "passage_seconds": passage_seconds,
         "queries_per_second": len(rows) / query_seconds,
