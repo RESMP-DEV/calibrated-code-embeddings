@@ -206,3 +206,70 @@ kernel void mpp_half_int4_grouped_swiglu(
   auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
   result.store(c);
 }
+
+// Compile-time integration probe for the real BF16 encoder boundary. Keeping
+// activation and output storage in BF16 avoids conversion dispatches around a
+// native MPP layer when it is embedded in MLX.
+kernel void mpp_bfloat_int4_grouped_swiglu(
+    uint2 tgid [[threadgroup_position_in_grid]],
+    tensor<device bfloat, dextents<int32_t, 2>> A,
+    tensor<device int4b_format, dextents<int32_t, 2>> Gate,
+    tensor<device int4b_format, dextents<int32_t, 2>> Up,
+    tensor<device bfloat, dextents<int32_t, 2>> C,
+    device const half* GateScales,
+    device const half* UpScales) {
+  constexpr int tileM = MPP_TILE_M;
+  constexpr int tileN = MPP_TILE_N;
+  constexpr int groupSize = MPP_GROUP_SIZE;
+  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
+  matmul2d<descriptor, execution_simdgroups<MPP_SIMDGROUPS>> op;
+
+  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
+  auto initialGate = Gate.slice<tileN, groupSize>(tgid.x * tileN, 0);
+  auto gate = op.get_destination_cooperative_tensor<
+      decltype(initialA), decltype(initialGate), float>();
+  auto up = op.get_destination_cooperative_tensor<
+      decltype(initialA), decltype(initialGate), float>();
+  for (int i = 0; i < gate.get_capacity(); ++i) {
+    if (gate.is_valid_element(i)) {
+      gate.set(i, 0.0f);
+      up.set(i, 0.0f);
+    }
+  }
+
+  int groupCount = A.get_extent(0) / groupSize;
+  int outputWidth = Gate.get_extent(0);
+  for (int group = 0; group < groupCount; ++group) {
+    int k = group * groupSize;
+    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
+    auto gateWeight = Gate.slice<tileN, groupSize>(tgid.x * tileN, k);
+    auto upWeight = Up.slice<tileN, groupSize>(tgid.x * tileN, k);
+    auto gatePartial = op.get_destination_cooperative_tensor<
+        decltype(a), decltype(gateWeight), float>();
+    auto upPartial = op.get_destination_cooperative_tensor<
+        decltype(a), decltype(upWeight), float>();
+    op.run(a, gateWeight, gatePartial);
+    op.run(a, upWeight, upPartial);
+    for (int i = 0; i < gate.get_capacity(); ++i) {
+      if (gate.is_valid_element(i)) {
+        auto coord = gate.get_multidimensional_index(i);
+        int column = int(tgid.x) * tileN + int(coord[0]);
+        int scaleIndex = group * outputWidth + column;
+        gate.set(
+            i,
+            gate.get(i) + gatePartial.get(i) * float(GateScales[scaleIndex]));
+        up.set(i, up.get(i) + upPartial.get(i) * float(UpScales[scaleIndex]));
+      }
+    }
+  }
+
+  auto result = op.get_destination_cooperative_tensor<
+      decltype(initialA), decltype(initialGate), bfloat>();
+  for (int i = 0; i < gate.get_capacity(); ++i) {
+    if (gate.is_valid_element(i)) {
+      result.set(i, bfloat(swiglu_value(gate.get(i), up.get(i))));
+    }
+  }
+  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
+  result.store(c);
+}

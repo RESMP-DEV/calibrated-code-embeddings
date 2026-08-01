@@ -1,0 +1,1713 @@
+diff --git a/mlx/backend/metal/CMakeLists.txt b/mlx/backend/metal/CMakeLists.txt
+index 5eb8f54..f411d05 100644
+--- a/mlx/backend/metal/CMakeLists.txt
++++ b/mlx/backend/metal/CMakeLists.txt
+@@ -137,6 +137,12 @@ target_sources(
+           ${CMAKE_CURRENT_SOURCE_DIR}/resident.cpp
+           ${CMAKE_CURRENT_SOURCE_DIR}/utils.cpp)
+ 
++if(MLX_METAL_VERSION GREATER_EQUAL 400
++   AND MACOS_SDK_VERSION VERSION_GREATER_EQUAL 26.4)
++  target_sources(mlx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/metal4_mpp.cpp)
++  target_compile_definitions(mlx PRIVATE MLX_METAL4_MPP_INT4)
++endif()
++
+ if(NOT MLX_METAL_PATH)
+   set(MLX_METAL_PATH ${CMAKE_CURRENT_BINARY_DIR}/kernels/)
+ endif()
+diff --git a/mlx/backend/metal/kernels/CMakeLists.txt b/mlx/backend/metal/kernels/CMakeLists.txt
+index edc169e..55d7a97 100644
+--- a/mlx/backend/metal/kernels/CMakeLists.txt
++++ b/mlx/backend/metal/kernels/CMakeLists.txt
+@@ -46,6 +46,22 @@ function(build_kernel KERNEL)
+       PARENT_SCOPE)
+ endfunction(build_kernel)
+ 
++function(build_kernel_metal4 KERNEL)
++  set(SRCFILE ${CMAKE_CURRENT_SOURCE_DIR}/${KERNEL}.metal)
++  cmake_path(GET KERNEL STEM TARGET)
++  add_custom_command(
++    COMMAND xcrun -sdk macosx metal -x metal -std=metal4.0 -Wall -Wextra
++            -fno-fast-math -mmacosx-version-min=26.4 -c ${SRCFILE}
++            -I${PROJECT_SOURCE_DIR} -o ${TARGET}.air
++    DEPENDS ${SRCFILE}
++    OUTPUT ${TARGET}.air
++    COMMENT "Building Metal 4 ${TARGET}.air"
++    VERBATIM)
++  set(KERNEL_AIR
++      ${TARGET}.air ${KERNEL_AIR}
++      PARENT_SCOPE)
++endfunction(build_kernel_metal4)
++
+ build_kernel(arg_reduce)
+ build_kernel(conv steel/conv/params.h)
+ build_kernel(layer_norm)
+@@ -56,6 +72,10 @@ build_kernel(scaled_dot_product_attention sdpa_vector.h)
+ if(MLX_METAL_VERSION GREATER_EQUAL 320)
+   build_kernel(fence)
+ endif()
++if(MLX_METAL_VERSION GREATER_EQUAL 400
++   AND MACOS_SDK_VERSION VERSION_GREATER_EQUAL 26.4)
++  build_kernel_metal4(metal4_mpp_int4)
++endif()
+ 
+ set(STEEL_HEADERS
+     steel/defines.h
+diff --git a/mlx/backend/metal/kernels/metal4_mpp_int4.metal b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
+new file mode 100644
+index 0000000..281dd97
+--- /dev/null
++++ b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
+@@ -0,0 +1,313 @@
++#include <metal_stdlib>
++#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
++
++using namespace metal;
++using namespace mpp::tensor_ops;
++
++// LFM2.5 Encoder 350M feed-forward geometry, selected by a live M4 Max sweep.
++// This kernel is intentionally narrow: BF16 activations, signed symmetric
++// group-128 INT4 weights, FP16 scales, and a fused gate/up SwiGLU result.
++kernel void metal4_mpp_bfloat_int4_group128_swiglu(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> Gate,
++    tensor<device int4b_format, dextents<int32_t, 2>> Up,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* GateScales,
++    device const half* UpScales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 128;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialGate = Gate.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto gate = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), float>();
++  auto up = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), float>();
++  for (int i = 0; i < gate.get_capacity(); ++i) {
++    if (gate.is_valid_element(i)) {
++      gate.set(i, 0.0f);
++      up.set(i, 0.0f);
++    }
++  }
++
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = Gate.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto gateWeight = Gate.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto upWeight = Up.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto gatePartial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(gateWeight), float>();
++    auto upPartial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(upWeight), float>();
++    op.run(a, gateWeight, gatePartial);
++    op.run(a, upWeight, upPartial);
++    for (int i = 0; i < gate.get_capacity(); ++i) {
++      if (gate.is_valid_element(i)) {
++        auto coord = gate.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        int scaleIndex = group * outputWidth + column;
++        gate.set(
++            i,
++            gate.get(i) + gatePartial.get(i) * float(GateScales[scaleIndex]));
++        up.set(
++            i,
++            up.get(i) + upPartial.get(i) * float(UpScales[scaleIndex]));
++      }
++    }
++  }
++
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), bfloat>();
++  for (int i = 0; i < gate.get_capacity(); ++i) {
++    if (gate.is_valid_element(i)) {
++      float gateValue = gate.get(i);
++      result.set(
++          i,
++          bfloat((gateValue / (1.0f + fast::exp(-gateValue))) * up.get(i)));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_down_residual(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_int4_group128_down_residual(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* DownScales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 128;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialDown = Down.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), float>();
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) result.set(i, 0.0f);
++  }
++
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = Down.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto down = Down.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto partial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(down), float>();
++    op.run(a, down, partial);
++    for (int i = 0; i < result.get_capacity(); ++i) {
++      if (result.is_valid_element(i)) {
++        auto coord = result.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        int scaleIndex = group * outputWidth + column;
++        result.set(
++            i,
++            result.get(i) + partial.get(i) * float(DownScales[scaleIndex]));
++      }
++    }
++  }
++
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto residualValues = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), bfloat>();
++  auto stored = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), bfloat>();
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      stored.set(
++          i,
++          bfloat(result.get(i) + float(residualValues.get(i))));
++    }
++  }
++  stored.store(output);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x16(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_bfloat_rmsnorm_1024(
++    device const bfloat* input [[buffer(0)]],
++    device const bfloat* weight [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  threadgroup float partial[256];
++  int base = int(row) * 1024;
++  float sum = 0.0f;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float value = float(input[base + column]);
++    sum += value * value;
++  }
++  partial[tid] = sum;
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  for (uint stride = 128; stride > 0; stride >>= 1) {
++    if (tid < stride) partial[tid] += partial[tid + stride];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  float inverse = rsqrt(partial[0] / 1024.0f + 1.0e-5f);
++  for (int column = int(tid); column < 1024; column += 256) {
++    output[base + column] =
++        bfloat(float(input[base + column]) * inverse * float(weight[column]));
++  }
++}
++
++kernel void metal4_bfloat_qk_norm_rope_64(
++    device bfloat* qkv [[buffer(0)]],
++    device const bfloat* q_weight [[buffer(1)]],
++    device const bfloat* k_weight [[buffer(2)]],
++    uint2 group [[threadgroup_position_in_grid]],
++    uint lane [[thread_index_in_simdgroup]]) {
++  int row = int(group.x);
++  int head = int(group.y);
++  bool query = head < 16;
++  int localHead = query ? head : head - 16;
++  int offset = row * 2048 + (query ? 0 : 1024) + localHead * 64;
++  float first = float(qkv[offset + int(lane)]);
++  float second = float(qkv[offset + int(lane) + 32]);
++  float sum = simd_sum(first * first + second * second);
++  float inverse = rsqrt(sum / 64.0f + 1.0e-5f);
++  device const bfloat* normWeight = query ? q_weight : k_weight;
++  first *= inverse * float(normWeight[lane]);
++  second *= inverse * float(normWeight[lane + 32]);
++  float frequency = powr(1000000.0f, -float(lane) / 32.0f);
++  float angle = float(row % 64) * frequency;
++  float cosine = cos(angle);
++  float sine = sin(angle);
++  qkv[offset + int(lane)] = bfloat(first * cosine - second * sine);
++  qkv[offset + int(lane) + 32] = bfloat(first * sine + second * cosine);
++}
++
++kernel void metal4_bfloat_gqa_64(
++    device const bfloat* qkv [[buffer(0)]],
++    device const uchar* key_mask [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint2 group [[threadgroup_position_in_grid]],
++    uint lane [[thread_index_in_simdgroup]]) {
++  int queryRow = int(group.x);
++  int sequenceBase = (queryRow / 64) * 64;
++  int queryHead = int(group.y);
++  int kvHead = queryHead / 2;
++  int queryOffset = queryRow * 2048 + queryHead * 64;
++  float queryFirst = float(qkv[queryOffset + int(lane)]);
++  float querySecond = float(qkv[queryOffset + int(lane) + 32]);
++  float maximum = -INFINITY;
++  float denominator = 0.0f;
++  float first = 0.0f;
++  float second = 0.0f;
++  for (int localKey = 0; localKey < 64; ++localKey) {
++    int keyRow = sequenceBase + localKey;
++    int keyOffset = keyRow * 2048 + 1024 + kvHead * 64;
++    float dot = simd_sum(
++        queryFirst * float(qkv[keyOffset + int(lane)]) +
++        querySecond * float(qkv[keyOffset + int(lane) + 32]));
++    float score = key_mask[keyRow] ? dot * 0.125f : -INFINITY;
++    float nextMaximum = max(maximum, score);
++    float priorScale = exp(maximum - nextMaximum);
++    float scoreScale = exp(score - nextMaximum);
++    int valueOffset = keyRow * 2048 + 1536 + kvHead * 64;
++    first = first * priorScale +
++        scoreScale * float(qkv[valueOffset + int(lane)]);
++    second = second * priorScale +
++        scoreScale * float(qkv[valueOffset + int(lane) + 32]);
++    denominator = denominator * priorScale + scoreScale;
++    maximum = nextMaximum;
++  }
++  int outputOffset = queryRow * 1024 + queryHead * 64;
++  output[outputOffset + int(lane)] = bfloat(first / denominator);
++  output[outputOffset + int(lane) + 32] = bfloat(second / denominator);
++}
++
++kernel void metal4_bfloat_residual_rmsnorm_1024(
++    device const bfloat* residual [[buffer(0)]],
++    device const bfloat* update [[buffer(1)]],
++    device const bfloat* weight [[buffer(2)]],
++    device bfloat* combined [[buffer(3)]],
++    device bfloat* normalized [[buffer(4)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  threadgroup float partial[256];
++  int base = int(row) * 1024;
++  float sum = 0.0f;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float value = float(residual[base + column]) + float(update[base + column]);
++    combined[base + column] = bfloat(value);
++    sum += value * value;
++  }
++  partial[tid] = sum;
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  for (uint stride = 128; stride > 0; stride >>= 1) {
++    if (tid < stride) partial[tid] += partial[tid + stride];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  float inverse = rsqrt(partial[0] / 1024.0f + 1.0e-5f);
++  for (int column = int(tid); column < 1024; column += 256) {
++    normalized[base + column] =
++        bfloat(float(combined[base + column]) * inverse * float(weight[column]));
++  }
++}
++
++kernel void metal4_bfloat_copy_65536(
++    device const bfloat* input [[buffer(0)]],
++    device bfloat* output [[buffer(1)]],
++    uint index [[thread_position_in_grid]]) {
++  if (index < 65536) output[index] = input[index];
++}
+diff --git a/mlx/backend/metal/metal4_mpp.cpp b/mlx/backend/metal/metal4_mpp.cpp
+new file mode 100644
+index 0000000..c9ba155
+--- /dev/null
++++ b/mlx/backend/metal/metal4_mpp.cpp
+@@ -0,0 +1,954 @@
++// Copyright © 2026 Apple Inc.
++
++#include <array>
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <stdexcept>
++#include <unordered_map>
++#include <vector>
++
++#include "mlx/backend/metal/allocator.h"
++#include "mlx/backend/metal/device.h"
++#include "mlx/fast_primitives.h"
++
++namespace mlx::core {
++namespace {
++
++constexpr auto kInt4TensorType = static_cast<MTL::TensorDataType>(143);
++
++struct Metal4Context {
++  explicit Metal4Context(MTL::Device* device)
++      : queue(NS::TransferPtr(device->newMTL4CommandQueue())),
++        event(NS::TransferPtr(device->newSharedEvent())) {
++    if (!queue || !event) {
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create Metal 4 bridge state");
++    }
++  }
++
++  uint64_t next_event_value() {
++    return event_value.fetch_add(2, std::memory_order_relaxed);
++  }
++
++  NS::SharedPtr<MTL4::CommandQueue> queue;
++  NS::SharedPtr<MTL::SharedEvent> event;
++  std::atomic<uint64_t> event_value{1};
++};
++
++Metal4Context& metal4_context(MTL::Device* device) {
++  static Metal4Context context(device);
++  return context;
++}
++
++NS::SharedPtr<MTL::Tensor> make_buffer_tensor(
++    MTL::Buffer* buffer,
++    size_t offset,
++    MTL::TensorDataType data_type,
++    int width,
++    int height) {
++  std::array<NS::Integer, 2> dimensions{width, height};
++  std::array<NS::Integer, 2> strides{1, width};
++  auto dimension_extents = NS::TransferPtr(
++      MTL::TensorExtents::alloc()->init(dimensions.size(), dimensions.data()));
++  auto stride_extents = NS::TransferPtr(
++      MTL::TensorExtents::alloc()->init(strides.size(), strides.data()));
++  auto descriptor = NS::TransferPtr(MTL::TensorDescriptor::alloc()->init());
++  descriptor->setDataType(data_type);
++  descriptor->setDimensions(dimension_extents.get());
++  descriptor->setStrides(stride_extents.get());
++  descriptor->setUsage(MTL::TensorUsageCompute);
++  NS::Error* error = nullptr;
++  auto tensor = NS::TransferPtr(buffer->newTensor(descriptor.get(), offset, &error));
++  if (!tensor) {
++    std::string detail = error
++        ? error->localizedDescription()->utf8String()
++        : "unknown Metal error";
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] failed to wrap an MLX buffer as MTLTensor: " +
++        detail);
++  }
++  return tensor;
++}
++
++struct Metal4Binding {
++  NS::SharedPtr<MTL::Tensor> activation;
++  NS::SharedPtr<MTL::Tensor> gate;
++  NS::SharedPtr<MTL::Tensor> up;
++  NS::SharedPtr<MTL::Tensor> output;
++  NS::SharedPtr<MTL4::ArgumentTable> arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++};
++
++using BindingKey = std::array<uintptr_t, 12>;
++
++struct BindingKeyHash {
++  size_t operator()(const BindingKey& key) const {
++    size_t hash = 0xcbf29ce484222325ULL;
++    for (auto value : key) {
++      hash ^= value;
++      hash *= 0x100000001b3ULL;
++    }
++    return hash;
++  }
++};
++
++std::shared_ptr<Metal4Binding> cached_binding(
++    const BindingKey& key,
++    const std::function<std::shared_ptr<Metal4Binding>()>& make_binding) {
++  static std::mutex mutex;
++  static std::unordered_map<
++      BindingKey,
++      std::shared_ptr<Metal4Binding>,
++      BindingKeyHash>
++      cache;
++  std::lock_guard lock(mutex);
++  if (auto it = cache.find(key); it != cache.end()) {
++    return it->second;
++  }
++  // Retaining a tensor retains its backing allocation. Bound the cache so
++  // changing batch shapes or allocator behavior cannot grow memory forever.
++  if (cache.size() >= 16) {
++    cache.clear();
++  }
++  auto binding = make_binding();
++  cache.emplace(key, binding);
++  return binding;
++}
++
++struct Metal4Submission {
++  std::shared_ptr<Metal4Binding> binding;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++  NS::SharedPtr<MTL::SharedEvent> event;
++};
++
++struct Metal4FullBinding {
++  MTL::Buffer* gate_buffer{nullptr};
++  int64_t gate_offset{0};
++  MTL::Buffer* up_buffer{nullptr};
++  int64_t up_offset{0};
++  MTL::Buffer* down_buffer{nullptr};
++  int64_t down_offset{0};
++  NS::SharedPtr<MTL::Tensor> gate_tensor;
++  NS::SharedPtr<MTL::Tensor> up_tensor;
++  NS::SharedPtr<MTL::Tensor> down_tensor;
++  std::vector<array> temporaries;
++  NS::SharedPtr<MTL::Tensor> intermediate_tensor;
++  int workspace_rows{0};
++  std::vector<NS::SharedPtr<MTL::Tensor>> tensors;
++  NS::SharedPtr<MTL4::ArgumentTable> gate_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> down_arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++};
++
++class Metal4FullBindingPool {
++ public:
++  std::shared_ptr<Metal4FullBinding> acquire(MTL::Device* device) {
++    {
++      std::lock_guard lock(mutex_);
++      if (!available_.empty()) {
++        auto binding = std::move(available_.back());
++        available_.pop_back();
++        return binding;
++      }
++    }
++    auto binding = std::make_shared<Metal4FullBinding>();
++    auto make_arguments = [&](int count) {
++      auto descriptor =
++          NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++      descriptor->setMaxBufferBindCount(count);
++      NS::Error* error = nullptr;
++      auto arguments =
++          NS::TransferPtr(device->newArgumentTable(descriptor.get(), &error));
++      if (!arguments) {
++        std::string detail = error
++            ? error->localizedDescription()->utf8String()
++            : "unknown Metal error";
++        throw std::runtime_error(
++            "[metal4_int4_ffn] failed to create argument table: " + detail);
++      }
++      return arguments;
++    };
++    binding->gate_arguments = make_arguments(6);
++    binding->down_arguments = make_arguments(4);
++    auto residency_descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    residency_descriptor->setInitialCapacity(9);
++    NS::Error* error = nullptr;
++    binding->residency = NS::TransferPtr(
++        device->newResidencySet(residency_descriptor.get(), &error));
++    if (!binding->residency) {
++      throw std::runtime_error(
++          "[metal4_int4_ffn] failed to create residency set");
++    }
++    binding->allocator = NS::TransferPtr(device->newCommandAllocator());
++    return binding;
++  }
++
++  void release(std::shared_ptr<Metal4FullBinding> binding) {
++    binding->tensors.clear();
++    binding->residency->removeAllAllocations();
++    binding->allocator->reset();
++    std::lock_guard lock(mutex_);
++    if (available_.size() < 16) {
++      available_.push_back(std::move(binding));
++    }
++  }
++
++ private:
++  std::mutex mutex_;
++  std::vector<std::shared_ptr<Metal4FullBinding>> available_;
++};
++
++Metal4FullBindingPool& full_binding_pool() {
++  static Metal4FullBindingPool pool;
++  return pool;
++}
++
++struct Metal4LayerBinding {
++  int workspace_rows{0};
++  std::vector<array> workspaces;
++  std::vector<NS::SharedPtr<MTL::Tensor>> workspace_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> dynamic_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> weight_tensors;
++  std::array<MTL::Buffer*, 5> weight_buffers{};
++  std::array<int64_t, 5> weight_offsets{};
++  NS::SharedPtr<MTL4::ArgumentTable> norm_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> qkv_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> qk_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> attention_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> out_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> residual_norm_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> gate_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> down_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> debug_copy_arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++};
++
++class Metal4LayerBindingPool {
++ public:
++  std::shared_ptr<Metal4LayerBinding> acquire(MTL::Device* device) {
++    {
++      std::lock_guard lock(mutex_);
++      if (!available_.empty()) {
++        auto binding = std::move(available_.back());
++        available_.pop_back();
++        return binding;
++      }
++    }
++    auto binding = std::make_shared<Metal4LayerBinding>();
++    auto table = [&](int count) {
++      auto descriptor =
++          NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++      descriptor->setMaxBufferBindCount(count);
++      NS::Error* error = nullptr;
++      auto result =
++          NS::TransferPtr(device->newArgumentTable(descriptor.get(), &error));
++      if (!result) {
++        std::string detail = error
++            ? error->localizedDescription()->utf8String()
++            : "unknown Metal error";
++        throw std::runtime_error(
++            "[metal4_int4_attention_layer] argument table: " + detail);
++      }
++      return result;
++    };
++    binding->norm_arguments = table(3);
++    binding->qkv_arguments = table(3);
++    binding->qk_arguments = table(3);
++    binding->attention_arguments = table(3);
++    binding->out_arguments = table(3);
++    binding->residual_norm_arguments = table(5);
++    binding->gate_arguments = table(6);
++    binding->down_arguments = table(4);
++    binding->debug_copy_arguments = table(2);
++    auto descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    descriptor->setInitialCapacity(24);
++    NS::Error* error = nullptr;
++    binding->residency = NS::TransferPtr(
++        device->newResidencySet(descriptor.get(), &error));
++    if (!binding->residency) {
++      throw std::runtime_error(
++          "[metal4_int4_attention_layer] residency set creation failed");
++    }
++    binding->allocator = NS::TransferPtr(device->newCommandAllocator());
++    return binding;
++  }
++
++  void release(std::shared_ptr<Metal4LayerBinding> binding) {
++    binding->dynamic_tensors.clear();
++    binding->residency->removeAllAllocations();
++    binding->allocator->reset();
++    std::lock_guard lock(mutex_);
++    if (available_.size() < 8) available_.push_back(std::move(binding));
++  }
++
++ private:
++  std::mutex mutex_;
++  std::vector<std::shared_ptr<Metal4LayerBinding>> available_;
++};
++
++Metal4LayerBindingPool& layer_binding_pool() {
++  static Metal4LayerBindingPool pool;
++  return pool;
++}
++
++} // namespace
++
++void fast::Metal4Int4SwiGLU::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] all payloads must be row contiguous");
++    }
++  }
++  output.set_data(allocator::malloc(output.nbytes()));
++
++  const auto& x = inputs[0];
++  const auto& packed_gate = inputs[1];
++  const auto& gate_scales = inputs[2];
++  const auto& packed_up = inputs[3];
++  const auto& up_scales = inputs[4];
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = output.shape(-1);
++
++  auto x_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(x.buffer().ptr()));
++  auto gate_buffer = static_cast<MTL::Buffer*>(
++      const_cast<void*>(packed_gate.buffer().ptr()));
++  auto gate_scale_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(gate_scales.buffer().ptr()));
++  auto up_buffer = static_cast<MTL::Buffer*>(
++      const_cast<void*>(packed_up.buffer().ptr()));
++  auto up_scale_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(up_scales.buffer().ptr()));
++  auto output_buffer = static_cast<MTL::Buffer*>(output.buffer().ptr());
++
++  if ((packed_gate.offset() & 127) || (packed_up.offset() & 127)) {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] packed INT4 offsets must be 128-byte aligned");
++  }
++
++  BindingKey binding_key{
++      reinterpret_cast<uintptr_t>(x_buffer),
++      static_cast<uintptr_t>(x.offset()),
++      reinterpret_cast<uintptr_t>(gate_buffer),
++      static_cast<uintptr_t>(packed_gate.offset()),
++      reinterpret_cast<uintptr_t>(gate_scale_buffer),
++      static_cast<uintptr_t>(gate_scales.offset()),
++      reinterpret_cast<uintptr_t>(up_buffer),
++      static_cast<uintptr_t>(packed_up.offset()),
++      reinterpret_cast<uintptr_t>(up_scale_buffer),
++      static_cast<uintptr_t>(up_scales.offset()),
++      reinterpret_cast<uintptr_t>(output_buffer),
++      static_cast<uintptr_t>(output.offset())};
++  auto binding = cached_binding(binding_key, [&] {
++    auto result = std::make_shared<Metal4Binding>();
++    result->activation = make_buffer_tensor(
++        x_buffer, x.offset(), MTL::TensorDataTypeBFloat16, K, M);
++    result->gate = make_buffer_tensor(
++        gate_buffer, packed_gate.offset(), kInt4TensorType, N, K);
++    result->up = make_buffer_tensor(
++        up_buffer, packed_up.offset(), kInt4TensorType, N, K);
++    result->output = make_buffer_tensor(
++        output_buffer, output.offset(), MTL::TensorDataTypeBFloat16, N, M);
++
++    auto argument_descriptor =
++        NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++    argument_descriptor->setMaxBufferBindCount(6);
++    NS::Error* error = nullptr;
++    result->arguments = NS::TransferPtr(
++        mtl_device->newArgumentTable(argument_descriptor.get(), &error));
++    if (!result->arguments) {
++      std::string detail = error
++          ? error->localizedDescription()->utf8String()
++          : "unknown Metal error";
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create argument table: " + detail);
++    }
++    result->arguments->setResource(result->activation->gpuResourceID(), 0);
++    result->arguments->setResource(result->gate->gpuResourceID(), 1);
++    result->arguments->setResource(result->up->gpuResourceID(), 2);
++    result->arguments->setResource(result->output->gpuResourceID(), 3);
++    result->arguments->setAddress(
++        gate_scale_buffer->gpuAddress() + gate_scales.offset(), 4);
++    result->arguments->setAddress(
++        up_scale_buffer->gpuAddress() + up_scales.offset(), 5);
++
++    auto residency_descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    residency_descriptor->setInitialCapacity(6);
++    result->residency = NS::TransferPtr(
++        mtl_device->newResidencySet(residency_descriptor.get(), &error));
++    if (!result->residency) {
++      std::string detail = error
++          ? error->localizedDescription()->utf8String()
++          : "unknown Metal error";
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create residency set: " + detail);
++    }
++    std::array<const MTL::Allocation*, 6> allocations{
++        x_buffer,
++        gate_buffer,
++        gate_scale_buffer,
++        up_buffer,
++        up_scale_buffer,
++        output_buffer};
++    result->residency->addAllocations(
++        allocations.data(), allocations.size());
++    result->residency->commit();
++    return result;
++  });
++
++  auto submission = std::make_shared<Metal4Submission>();
++  submission->binding = std::move(binding);
++
++  submission->allocator =
++      NS::TransferPtr(mtl_device->newCommandAllocator());
++  submission->event = NS::TransferPtr(mtl_device->newSharedEvent());
++  if (!submission->allocator || !submission->event) {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] failed to create Metal synchronization state");
++  }
++
++  auto pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_group128_swiglu");
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(submission->allocator.get());
++  command_buffer->useResidencySet(submission->binding->residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  encoder->setComputePipelineState(pipeline);
++  encoder->setArgumentTable(submission->binding->arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(N / 64, M / 64, 1),
++      MTL::Size(pipeline->threadExecutionWidth() * 4, 1, 1));
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(submission->event.get(), 1);
++
++  auto& context = metal4_context(mtl_device);
++  context.queue->wait(submission->event.get(), 1);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_swiglu] Metal 4 submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          // Prevent the legacy MLX queue from waiting forever. The failure is
++          // also emitted synchronously to stderr because it occurs off-thread.
++          submission->event->setSignaledValue(2);
++        }
++        submission->allocator->reset();
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(submission->event.get(), 2);
++  mlx_command_buffer->encodeWait(submission->event.get(), 2);
++}
++
++void fast::Metal4Int4FFN::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_ffn] all payloads must be row contiguous");
++    }
++  }
++
++  constexpr int K = 1024;
++  constexpr int hidden = 4608;
++  const auto& x = inputs[0];
++  int M = x.size() / K;
++  output.set_data(allocator::malloc(output.nbytes()));
++
++  const auto& packed_gate = inputs[1];
++  const auto& gate_scales = inputs[2];
++  const auto& packed_up = inputs[3];
++  const auto& up_scales = inputs[4];
++  const auto& down_transposed = inputs[5];
++  const auto& residual = inputs[6];
++  auto buffer = [](const array& value) {
++    return static_cast<MTL::Buffer*>(const_cast<void*>(value.buffer().ptr()));
++  };
++  auto* x_buffer = buffer(x);
++  auto* gate_buffer = buffer(packed_gate);
++  auto* gate_scale_buffer = buffer(gate_scales);
++  auto* up_buffer = buffer(packed_up);
++  auto* up_scale_buffer = buffer(up_scales);
++  auto* down_buffer = buffer(down_transposed);
++  auto* residual_buffer = buffer(residual);
++  auto* output_buffer = buffer(output);
++
++  struct FullSubmission {
++    std::shared_ptr<Metal4FullBinding> binding;
++    NS::SharedPtr<MTL::SharedEvent> event;
++    uint64_t producer_value;
++    uint64_t consumer_value;
++  };
++  auto submission = std::make_shared<FullSubmission>();
++  submission->binding = full_binding_pool().acquire(mtl_device);
++  auto& binding = *submission->binding;
++  if (binding.workspace_rows != M) {
++    binding.temporaries.clear();
++    binding.intermediate_tensor.reset();
++    array workspace_array({M, hidden}, bfloat16, nullptr, {});
++    workspace_array.set_data(allocator::malloc(workspace_array.nbytes()));
++    binding.temporaries.push_back(std::move(workspace_array));
++    auto& workspace = binding.temporaries.back();
++    binding.intermediate_tensor = make_buffer_tensor(
++        buffer(workspace),
++        workspace.offset(),
++        MTL::TensorDataTypeBFloat16,
++        hidden,
++        M);
++    binding.workspace_rows = M;
++  }
++  auto& intermediate = binding.temporaries.front();
++  auto* intermediate_buffer = buffer(intermediate);
++  if (binding.gate_buffer != gate_buffer ||
++      binding.gate_offset != packed_gate.offset()) {
++    binding.gate_buffer = gate_buffer;
++    binding.gate_offset = packed_gate.offset();
++    binding.gate_tensor = make_buffer_tensor(
++        gate_buffer, packed_gate.offset(), kInt4TensorType, hidden, K);
++  }
++  if (binding.up_buffer != up_buffer || binding.up_offset != packed_up.offset()) {
++    binding.up_buffer = up_buffer;
++    binding.up_offset = packed_up.offset();
++    binding.up_tensor = make_buffer_tensor(
++        up_buffer, packed_up.offset(), kInt4TensorType, hidden, K);
++  }
++  if (binding.down_buffer != down_buffer ||
++      binding.down_offset != down_transposed.offset()) {
++    binding.down_buffer = down_buffer;
++    binding.down_offset = down_transposed.offset();
++    binding.down_tensor = make_buffer_tensor(
++        down_buffer,
++        down_transposed.offset(),
++        MTL::TensorDataTypeBFloat16,
++        K,
++        hidden);
++  }
++  binding.tensors.push_back(make_buffer_tensor(
++      x_buffer, x.offset(), MTL::TensorDataTypeBFloat16, K, M));
++  binding.tensors.push_back(make_buffer_tensor(
++      residual_buffer,
++      residual.offset(),
++      MTL::TensorDataTypeBFloat16,
++      K,
++      M));
++  binding.tensors.push_back(make_buffer_tensor(
++      output_buffer,
++      output.offset(),
++      MTL::TensorDataTypeBFloat16,
++      K,
++      M));
++  binding.gate_arguments->setResource(binding.tensors[0]->gpuResourceID(), 0);
++  binding.gate_arguments->setResource(binding.gate_tensor->gpuResourceID(), 1);
++  binding.gate_arguments->setResource(binding.up_tensor->gpuResourceID(), 2);
++  binding.gate_arguments->setResource(
++      binding.intermediate_tensor->gpuResourceID(), 3);
++  binding.gate_arguments->setAddress(
++      gate_scale_buffer->gpuAddress() + gate_scales.offset(), 4);
++  binding.gate_arguments->setAddress(
++      up_scale_buffer->gpuAddress() + up_scales.offset(), 5);
++  binding.down_arguments->setResource(
++      binding.intermediate_tensor->gpuResourceID(), 0);
++  binding.down_arguments->setResource(binding.down_tensor->gpuResourceID(), 1);
++  binding.down_arguments->setResource(binding.tensors[1]->gpuResourceID(), 2);
++  binding.down_arguments->setResource(binding.tensors[2]->gpuResourceID(), 3);
++  std::array<const MTL::Allocation*, 9> allocations{
++      x_buffer,
++      gate_buffer,
++      gate_scale_buffer,
++      up_buffer,
++      up_scale_buffer,
++      intermediate_buffer,
++      down_buffer,
++      residual_buffer,
++      output_buffer};
++  binding.residency->addAllocations(allocations.data(), allocations.size());
++  binding.residency->commit();
++  auto& context = metal4_context(mtl_device);
++  submission->event = context.event;
++  submission->producer_value = context.next_event_value();
++  submission->consumer_value = submission->producer_value + 1;
++
++  auto gate_pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_group128_swiglu");
++  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(submission->binding->allocator.get());
++  command_buffer->useResidencySet(submission->binding->residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  encoder->setComputePipelineState(gate_pipeline);
++  encoder->setArgumentTable(submission->binding->gate_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(hidden / 64, M / 64, 1),
++      MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++  encoder->barrierAfterEncoderStages(
++      MTL::StageDispatch,
++      MTL::StageDispatch,
++      MTL4::VisibilityOptionDevice);
++  encoder->setComputePipelineState(down_pipeline);
++  encoder->setArgumentTable(submission->binding->down_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(K / 16, M / 64, 1),
++      MTL::Size(down_pipeline->threadExecutionWidth() * 8, 1, 1));
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(
++      submission->event.get(), submission->producer_value);
++  context.queue->wait(submission->event.get(), submission->producer_value);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_ffn] Metal 4 submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          submission->event->setSignaledValue(submission->consumer_value);
++        }
++        full_binding_pool().release(std::move(submission->binding));
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(
++      submission->event.get(), submission->consumer_value);
++  mlx_command_buffer->encodeWait(
++      submission->event.get(), submission->consumer_value);
++}
++
++void fast::Metal4Int4AttentionLayer::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++  int M = inputs[0].size() / 1024;
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_attention_layer] all inputs must be row contiguous");
++    }
++  }
++  output.set_data(allocator::malloc(output.nbytes()));
++  auto buffer = [](const array& value) {
++    return static_cast<MTL::Buffer*>(const_cast<void*>(value.buffer().ptr()));
++  };
++  auto address = [&](const array& value) {
++    return buffer(value)->gpuAddress() + value.offset();
++  };
++
++  struct LayerSubmission {
++    std::shared_ptr<Metal4LayerBinding> binding;
++    NS::SharedPtr<MTL::SharedEvent> event;
++    uint64_t producer_value;
++    uint64_t consumer_value;
++  };
++  auto submission = std::make_shared<LayerSubmission>();
++  submission->binding = layer_binding_pool().acquire(mtl_device);
++  auto& binding = *submission->binding;
++
++  if (binding.workspace_rows != M) {
++    binding.workspaces.clear();
++    binding.workspace_tensors.clear();
++    struct WorkspaceShape {
++      int rows;
++      int columns;
++    };
++    const std::array<WorkspaceShape, 7> shapes{{
++        {M, 1024},
++        {M, 2048},
++        {M, 1024},
++        {M, 1024},
++        {M, 1024},
++        {M, 1024},
++        {M, 4608},
++    }};
++    binding.workspaces.reserve(shapes.size());
++    binding.workspace_tensors.reserve(shapes.size());
++    for (const auto shape : shapes) {
++      array workspace({shape.rows, shape.columns}, bfloat16, nullptr, {});
++      workspace.set_data(allocator::malloc(workspace.nbytes()));
++      binding.workspaces.push_back(std::move(workspace));
++      auto& retained = binding.workspaces.back();
++      binding.workspace_tensors.push_back(make_buffer_tensor(
++          buffer(retained),
++          retained.offset(),
++          MTL::TensorDataTypeBFloat16,
++          shape.columns,
++          shape.rows));
++    }
++    binding.workspace_rows = M;
++  }
++
++  constexpr std::array<int, 5> weight_indices{3, 6, 8, 10, 12};
++  std::array<MTL::Buffer*, 5> current_weight_buffers{};
++  std::array<int64_t, 5> current_weight_offsets{};
++  bool weight_changed = binding.weight_tensors.size() != 5;
++  for (int i = 0; i < 5; ++i) {
++    current_weight_buffers[i] = buffer(inputs[weight_indices[i]]);
++    current_weight_offsets[i] = inputs[weight_indices[i]].offset();
++    weight_changed = weight_changed ||
++        binding.weight_buffers[i] != current_weight_buffers[i] ||
++        binding.weight_offsets[i] != current_weight_offsets[i];
++  }
++  if (weight_changed) {
++    binding.weight_buffers = current_weight_buffers;
++    binding.weight_offsets = current_weight_offsets;
++    binding.weight_tensors.clear();
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[0],
++        current_weight_offsets[0],
++        MTL::TensorDataTypeBFloat16,
++        2048,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[1],
++        current_weight_offsets[1],
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[2],
++        current_weight_offsets[2],
++        kInt4TensorType,
++        4608,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[3],
++        current_weight_offsets[3],
++        kInt4TensorType,
++        4608,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[4],
++        current_weight_offsets[4],
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        4608));
++  }
++
++  binding.dynamic_tensors.push_back(make_buffer_tensor(
++      buffer(inputs[0]),
++      inputs[0].offset(),
++      MTL::TensorDataTypeBFloat16,
++      1024,
++      M));
++  binding.dynamic_tensors.push_back(make_buffer_tensor(
++      buffer(output),
++      output.offset(),
++      MTL::TensorDataTypeBFloat16,
++      1024,
++      M));
++
++  auto workspace_address = [&](int index) {
++    return buffer(binding.workspaces[index])->gpuAddress() +
++        binding.workspaces[index].offset();
++  };
++  binding.norm_arguments->setAddress(address(inputs[0]), 0);
++  binding.norm_arguments->setAddress(address(inputs[2]), 1);
++  binding.norm_arguments->setAddress(workspace_address(0), 2);
++  binding.qkv_arguments->setResource(
++      binding.workspace_tensors[0]->gpuResourceID(), 0);
++  binding.qkv_arguments->setResource(
++      binding.weight_tensors[0]->gpuResourceID(), 1);
++  binding.qkv_arguments->setResource(
++      binding.workspace_tensors[1]->gpuResourceID(), 2);
++  binding.qk_arguments->setAddress(workspace_address(1), 0);
++  binding.qk_arguments->setAddress(address(inputs[4]), 1);
++  binding.qk_arguments->setAddress(address(inputs[5]), 2);
++  binding.attention_arguments->setAddress(workspace_address(1), 0);
++  binding.attention_arguments->setAddress(address(inputs[1]), 1);
++  binding.attention_arguments->setAddress(workspace_address(2), 2);
++  binding.out_arguments->setResource(
++      binding.workspace_tensors[2]->gpuResourceID(), 0);
++  binding.out_arguments->setResource(
++      binding.weight_tensors[1]->gpuResourceID(), 1);
++  binding.out_arguments->setResource(
++      binding.workspace_tensors[3]->gpuResourceID(), 2);
++  binding.residual_norm_arguments->setAddress(address(inputs[0]), 0);
++  binding.residual_norm_arguments->setAddress(workspace_address(3), 1);
++  binding.residual_norm_arguments->setAddress(address(inputs[7]), 2);
++  binding.residual_norm_arguments->setAddress(workspace_address(4), 3);
++  binding.residual_norm_arguments->setAddress(workspace_address(5), 4);
++  binding.gate_arguments->setResource(
++      binding.workspace_tensors[5]->gpuResourceID(), 0);
++  binding.gate_arguments->setResource(
++      binding.weight_tensors[2]->gpuResourceID(), 1);
++  binding.gate_arguments->setResource(
++      binding.weight_tensors[3]->gpuResourceID(), 2);
++  binding.gate_arguments->setResource(
++      binding.workspace_tensors[6]->gpuResourceID(), 3);
++  binding.gate_arguments->setAddress(address(inputs[9]), 4);
++  binding.gate_arguments->setAddress(address(inputs[11]), 5);
++  binding.down_arguments->setResource(
++      binding.workspace_tensors[6]->gpuResourceID(), 0);
++  binding.down_arguments->setResource(
++      binding.weight_tensors[4]->gpuResourceID(), 1);
++  binding.down_arguments->setResource(
++      binding.workspace_tensors[4]->gpuResourceID(), 2);
++  binding.down_arguments->setResource(
++      binding.dynamic_tensors[1]->gpuResourceID(), 3);
++
++  std::array<const MTL::Allocation*, 21> allocations{};
++  int allocation_index = 0;
++  for (const auto& input : inputs) {
++    allocations[allocation_index++] = buffer(input);
++  }
++  allocations[allocation_index++] = buffer(output);
++  for (const auto& workspace : binding.workspaces) {
++    allocations[allocation_index++] = buffer(workspace);
++  }
++  binding.residency->addAllocations(allocations.data(), allocation_index);
++  binding.residency->commit();
++
++  auto norm_pipeline = device.get_kernel("metal4_bfloat_rmsnorm_1024");
++  auto matmul_pipeline = device.get_kernel("metal4_mpp_bfloat_matmul_64x16");
++  auto qk_pipeline = device.get_kernel("metal4_bfloat_qk_norm_rope_64");
++  auto attention_pipeline = device.get_kernel("metal4_bfloat_gqa_64");
++  auto residual_norm_pipeline =
++      device.get_kernel("metal4_bfloat_residual_rmsnorm_1024");
++  auto gate_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_group128_swiglu");
++  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(binding.allocator.get());
++  command_buffer->useResidencySet(binding.residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  auto barrier = [&] {
++    encoder->barrierAfterEncoderStages(
++        MTL::StageDispatch,
++        MTL::StageDispatch,
++        MTL4::VisibilityOptionDevice);
++  };
++  encoder->setComputePipelineState(norm_pipeline);
++  encoder->setArgumentTable(binding.norm_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(matmul_pipeline);
++  encoder->setArgumentTable(binding.qkv_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(2048 / 16, M / 64, 1),
++      MTL::Size(matmul_pipeline->threadExecutionWidth() * 8, 1, 1));
++  barrier();
++  const char* layer_debug = std::getenv("MLX_METAL4_LAYER_DEBUG");
++  if (!(layer_debug && strcmp(layer_debug, "qkv") == 0)) {
++    encoder->setComputePipelineState(qk_pipeline);
++    encoder->setArgumentTable(binding.qk_arguments.get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(M, 24, 1), MTL::Size(32, 1, 1));
++  }
++  barrier();
++  encoder->setComputePipelineState(attention_pipeline);
++  encoder->setArgumentTable(binding.attention_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 16, 1), MTL::Size(32, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(matmul_pipeline);
++  encoder->setArgumentTable(binding.out_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(1024 / 16, M / 64, 1),
++      MTL::Size(matmul_pipeline->threadExecutionWidth() * 8, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(residual_norm_pipeline);
++  encoder->setArgumentTable(binding.residual_norm_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(gate_pipeline);
++  encoder->setArgumentTable(binding.gate_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(4608 / 64, M / 64, 1),
++      MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(down_pipeline);
++  encoder->setArgumentTable(binding.down_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(1024 / 16, M / 64, 1),
++      MTL::Size(down_pipeline->threadExecutionWidth() * 8, 1, 1));
++  if (const char* debug_stage = layer_debug) {
++    int workspace = -1;
++    if (strcmp(debug_stage, "norm1") == 0) workspace = 0;
++    if (strcmp(debug_stage, "q") == 0) workspace = 1;
++    if (strcmp(debug_stage, "qkv") == 0) workspace = 1;
++    if (strcmp(debug_stage, "attention") == 0) workspace = 2;
++    if (strcmp(debug_stage, "update") == 0) workspace = 3;
++    if (strcmp(debug_stage, "residual") == 0) workspace = 4;
++    if (strcmp(debug_stage, "norm2") == 0) workspace = 5;
++    if (workspace >= 0) {
++      barrier();
++      auto copy_pipeline = device.get_kernel("metal4_bfloat_copy_65536");
++      binding.debug_copy_arguments->setAddress(
++          workspace_address(workspace), 0);
++      binding.debug_copy_arguments->setAddress(address(output), 1);
++      encoder->setComputePipelineState(copy_pipeline);
++      encoder->setArgumentTable(binding.debug_copy_arguments.get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(65536 / 256, 1, 1), MTL::Size(256, 1, 1));
++    }
++  }
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& context = metal4_context(mtl_device);
++  submission->event = context.event;
++  submission->producer_value = context.next_event_value();
++  submission->consumer_value = submission->producer_value + 1;
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(
++      submission->event.get(), submission->producer_value);
++  context.queue->wait(submission->event.get(), submission->producer_value);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_attention_layer] submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          submission->event->setSignaledValue(submission->consumer_value);
++        }
++        layer_binding_pool().release(std::move(submission->binding));
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(
++      submission->event.get(), submission->consumer_value);
++  mlx_command_buffer->encodeWait(
++      submission->event.get(), submission->consumer_value);
++}
++
++} // namespace mlx::core
+diff --git a/mlx/fast.cpp b/mlx/fast.cpp
+index 37dcf61..55b0ff5 100644
+--- a/mlx/fast.cpp
++++ b/mlx/fast.cpp
+@@ -119,6 +119,167 @@ array quantized_matmul_residual(
+       std::move(inputs));
+ }
+ 
++array metal4_int4_swiglu(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  if (s.device != Device::gpu) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] requires an Apple GPU stream");
++  }
++  if (x.ndim() < 2 || packed_gate.ndim() != 2 || packed_up.ndim() != 2 ||
++      gate_scales.ndim() != 2 || up_scales.ndim() != 2) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] expected a matrix activation and rank-2 payloads");
++  }
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = packed_gate.shape(1) * 2;
++  if (x.dtype() != bfloat16 || packed_gate.dtype() != uint8 ||
++      packed_up.dtype() != uint8 || gate_scales.dtype() != float16 ||
++      up_scales.dtype() != float16 || K != 1024 || M != 64 || N != 4608 ||
++      packed_gate.shape(0) != K ||
++      packed_up.shape() != packed_gate.shape() || gate_scales.shape(0) != K / 128 ||
++      gate_scales.shape(1) != N || up_scales.shape() != gate_scales.shape()) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] requires BF16 64x1024 activations, "
++        "Kx2304 uint8 packed weights, and 8x4608 FP16 scales");
++  }
++
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] Metal 4 MPP fallback is intentionally unavailable");
++  };
++  auto shape = x.shape();
++  shape.back() = N;
++  std::vector<array> inputs{
++      x, packed_gate, gate_scales, packed_up, up_scales};
++  return array(
++      std::move(shape),
++      bfloat16,
++      std::make_shared<Metal4Int4SwiGLU>(s, unavailable),
++      std::move(inputs));
++}
++
++array metal4_int4_ffn(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    const array& residual,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  if (s.device != Device::gpu || x.ndim() < 2 || residual.shape() != x.shape() ||
++      x.dtype() != bfloat16 || residual.dtype() != bfloat16 ||
++      packed_gate.ndim() != 2 || packed_up.ndim() != 2 ||
++      packed_gate.dtype() != uint8 || packed_up.dtype() != uint8 ||
++      gate_scales.dtype() != float16 || up_scales.dtype() != float16 ||
++      down_transposed.dtype() != bfloat16 || down_transposed.ndim() != 2) {
++    throw std::invalid_argument(
++        "[metal4_int4_ffn] incompatible device, ranks, or dtypes");
++  }
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  constexpr int hidden = 4608;
++  if (M != 64 || K != 1024 || packed_gate.shape(0) != K ||
++      packed_gate.shape(1) * 2 != hidden ||
++      packed_up.shape() != packed_gate.shape() || gate_scales.shape(0) != 8 ||
++      gate_scales.shape(1) != hidden || up_scales.shape() != gate_scales.shape() ||
++      down_transposed.shape(0) != hidden || down_transposed.shape(1) != K) {
++    throw std::invalid_argument(
++        "[metal4_int4_ffn] requires the M=64 LFM2.5 350M FFN geometry");
++  }
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_ffn] Metal 4 MPP fallback is intentionally unavailable");
++  };
++  std::vector<array> inputs{
++      x,
++      packed_gate,
++      gate_scales,
++      packed_up,
++      up_scales,
++      down_transposed,
++      residual};
++  return array(
++      residual.shape(),
++      bfloat16,
++      std::make_shared<Metal4Int4FFN>(s, unavailable),
++      std::move(inputs));
++}
++
++array metal4_int4_attention_layer(
++    const array& hidden,
++    const array& key_mask,
++    const array& operator_norm,
++    const array& qkv_weight,
++    const array& q_norm,
++    const array& k_norm,
++    const array& out_weight,
++    const array& ffn_norm,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  auto bf16_matrix = [](const array& value, int rows, int columns) {
++    return value.dtype() == bfloat16 && value.ndim() == 2 &&
++        value.shape(0) == rows && value.shape(1) == columns;
++  };
++  auto bf16_vector = [](const array& value, int size) {
++    return value.dtype() == bfloat16 && value.ndim() == 1 &&
++        value.shape(0) == size;
++  };
++  int M = hidden.size() / 1024;
++  if (s.device != Device::gpu || hidden.dtype() != bfloat16 ||
++      M < 64 || M > 256 || M % 64 || hidden.shape(-1) != 1024 ||
++      key_mask.dtype() != bool_ || key_mask.size() != M ||
++      !bf16_vector(operator_norm, 1024) ||
++      !bf16_matrix(qkv_weight, 1024, 2048) ||
++      !bf16_vector(q_norm, 64) || !bf16_vector(k_norm, 64) ||
++      !bf16_matrix(out_weight, 1024, 1024) ||
++      !bf16_vector(ffn_norm, 1024) ||
++      packed_gate.dtype() != uint8 || packed_gate.shape() != Shape{1024, 2304} ||
++      packed_up.dtype() != uint8 || packed_up.shape() != packed_gate.shape() ||
++      gate_scales.dtype() != float16 || gate_scales.shape() != Shape{8, 4608} ||
++      up_scales.dtype() != float16 || up_scales.shape() != gate_scales.shape() ||
++      !bf16_matrix(down_transposed, 4608, 1024)) {
++    throw std::invalid_argument(
++        "[metal4_int4_attention_layer] incompatible B=1..4,L=64 layer-10 payload");
++  }
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_attention_layer] fallback is intentionally unavailable");
++  };
++  std::vector<array> inputs{
++      hidden,
++      key_mask,
++      operator_norm,
++      qkv_weight,
++      q_norm,
++      k_norm,
++      out_weight,
++      ffn_norm,
++      packed_gate,
++      gate_scales,
++      packed_up,
++      up_scales,
++      down_transposed};
++  return array(
++      hidden.shape(),
++      bfloat16,
++      std::make_shared<Metal4Int4AttentionLayer>(s, unavailable),
++      std::move(inputs));
++}
++
+ std::vector<array> Custom::vjp(
+     const std::vector<array>& primals,
+     const std::vector<array>& cotangents,
+@@ -1077,4 +1238,16 @@ bool QuantizedMatmulResidual::is_equivalent(const Primitive& other) const {
+       mode_ == value.mode_;
+ }
+ 
++bool Metal4Int4SwiGLU::is_equivalent(const Primitive&) const {
++  return true;
++}
++
++bool Metal4Int4FFN::is_equivalent(const Primitive&) const {
++  return true;
++}
++
++bool Metal4Int4AttentionLayer::is_equivalent(const Primitive&) const {
++  return true;
++}
++
+ } // namespace mlx::core::fast
+diff --git a/mlx/fast.h b/mlx/fast.h
+index 6a755f0..2679bf7 100644
+--- a/mlx/fast.h
++++ b/mlx/fast.h
+@@ -79,6 +79,40 @@ MLX_API array quantized_matmul_residual(
+     const std::string& mode,
+     StreamOrDevice s = {});
+ 
++MLX_API array metal4_int4_swiglu(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    StreamOrDevice s = {});
++
++MLX_API array metal4_int4_ffn(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    const array& residual,
++    StreamOrDevice s = {});
++
++MLX_API array metal4_int4_attention_layer(
++    const array& hidden,
++    const array& key_mask,
++    const array& operator_norm,
++    const array& qkv_weight,
++    const array& q_norm,
++    const array& k_norm,
++    const array& out_weight,
++    const array& ffn_norm,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    StreamOrDevice s = {});
++
+ using TemplateArg = std::variant<int, bool, Dtype>;
+ using ScalarArg = std::variant<bool, int, float>;
+ 
+diff --git a/mlx/fast_primitives.h b/mlx/fast_primitives.h
+index 6b54c21..710a7a3 100644
+--- a/mlx/fast_primitives.h
++++ b/mlx/fast_primitives.h
+@@ -537,4 +537,70 @@ class QuantizedMatmulResidual : public Custom {
+   QuantizationMode mode_;
+ };
+ 
++class Metal4Int4SwiGLU : public Custom {
++ public:
++  Metal4Int4SwiGLU(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4SwiGLU requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4SwiGLU)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
++class Metal4Int4FFN : public Custom {
++ public:
++  Metal4Int4FFN(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4FFN requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4FFN)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
++class Metal4Int4AttentionLayer : public Custom {
++ public:
++  Metal4Int4AttentionLayer(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4AttentionLayer requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4AttentionLayer)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
+ } // namespace mlx::core::fast
+diff --git a/python/src/fast.cpp b/python/src/fast.cpp
+index 1cd2143..f964151 100644
+--- a/python/src/fast.cpp
++++ b/python/src/fast.cpp
+@@ -363,6 +363,65 @@ void init_fast(nb::module_& parent_module) {
+       nb::kw_only(),
+       "stream"_a = nb::none());
+ 
++  m.def(
++      "metal4_int4_swiglu",
++      &mx::fast::metal4_int4_swiglu,
++      "x"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the M4-tuned Metal 4 MPP BF16 x signed-INT4 group-128
++        gate/up projection and fused SwiGLU path.
++
++        This experimental path accepts flattened row count 64 only. Larger or
++        differently shaped inputs must use the dense BF16 fallback.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_ffn",
++      &mx::fast::metal4_int4_ffn,
++      "x"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      "down_transposed"_a,
++      "residual"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the complete M=64 LFM2.5 350M feed-forward block in one Metal
++        4 submission: calibrated signed INT4 gate/up, fused SwiGLU, BF16 down
++        projection, and residual addition.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_attention_layer",
++      &mx::fast::metal4_int4_attention_layer,
++      "hidden"_a,
++      "key_mask"_a,
++      "operator_norm"_a,
++      "qkv_weight"_a,
++      "q_norm"_a,
++      "k_norm"_a,
++      "out_weight"_a,
++      "ffn_norm"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      "down_transposed"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the fixed B=1..4,L=64 LFM2.5 layer-10 attention and calibrated FFN
++        region in one experimental Metal 4 submission.
++      )pbdoc");
++
+   m.def(
+       "metal_kernel",
+       [](const std::string& name,

@@ -629,6 +629,107 @@ after Wake-on-LAN, and live Prime inventory contained no P100, so calibrated
 quality is not claimed yet. The complete retained receipt is
 `benchmarks/metal-int4/metal4-mpp-g128-ffn-m4.json`.
 
+### Complete Metal 4 FFN integration: kernel win, encoder loss
+
+The grouped gate/up result was then integrated into an actual MLX primitive.
+`MTLBuffer.newTensorWithDescriptor:offset:error:` provides a zero-copy tensor
+view over MLX allocations, including BF16 and signed INT4. Residency remains
+mandatory: omitting the residency set completed without an API error but
+returned all zeros. A residency set containing the backing buffers is
+sufficient; the tensor wrapper objects do not also need to be resident.
+
+The complete primitive now encodes two operations into one Metal 4 command
+buffer: grouped signed-INT4 gate/up plus fused SwiGLU, followed by a BF16 down
+projection and residual addition. Mutable submission state is pooled only after
+Metal 4 completion: argument tables, residency sets, command allocators, static
+weight tensor views, and the intermediate BF16 workspace. A shared event uses
+monotonically increasing values. Caching bindings by temporary/output address
+was rejected because retaining the tensor also retained the MLX allocation,
+prevented allocator reuse, and increased latency from roughly 0.55 to 0.74 ms.
+
+The down projection required an independent tile search. The winning M=64
+schedule is `tileM=64,tileN=16,execution_simdgroups=8`; the earlier 64-by-64
+four-group schedule left the full primitive around 0.52-0.54 ms. The retained
+schedule produced the following randomized paired result over 40 rounds of 100
+evaluations:
+
+| path | median latency |
+|---|---:|
+| Metal 4 INT4 gate/up + BF16 down | 0.4245 ms |
+| MLX BF16 complete FFN | 0.4838 ms |
+
+The median paired ratio is 0.8857x, or an 11.43% FFN speedup. A 20,000-resample
+bootstrap interval for the median ratio is 0.8493-0.9023, entirely below
+parity. Stress-input output parity was cosine 0.999987, maximum absolute error
+0.03125, and mean absolute error 0.001477. This proves the mixed INT4/BF16
+arithmetic can beat BF16 at the complete-FFN boundary on M4 Max.
+
+It does **not** yet prove a production encoder win. Replacing layer 10 behind
+an opt-in wrapper and alternating both paths inside the same loaded encoder gave
+6.0010 ms native versus 5.6723 ms dense BF16. The paired ratio was 1.0594x with
+a 95% bootstrap interval of 1.0555-1.0631. Full-encoder parity remained high
+(cosine 0.999898), but the Metal 4 path was 5.94% slower. Dense MLX amortizes
+its legacy command submission across the graph; the native primitive ends the
+legacy encoder, crosses to a distinct Metal 4 queue, and waits before the next
+layer. The isolated FFN control includes a submission boundary for both paths,
+while the full encoder exposes this asymmetric bridge cost.
+
+The bridge cannot be bypassed through the legacy compute encoder on the tested
+runtime. Two silicon probes bound tensor arguments using (1) each tensor's
+`gpuResourceID` as inline bytes and (2) its backing `MTLBuffer`; both dispatched
+without a command-buffer error but returned zero instead of 0.731059. Runtime
+selector enumeration exposed no tensor or generic resource-ID binding method
+on `MTLComputeCommandEncoder`. Metal 4 argument tables remain the only working
+MPP tensor binding path observed here.
+
+Rejected neighboring variants are important:
+
+- two SIMD groups on the BF16 down projection regressed the complete FFN to
+  roughly 0.70 ms; eight groups were required;
+- down tile widths 128 and 64 were slower, width 32 reached about 0.459 ms,
+  width 16 won, and width 8 did not improve further;
+- naïve group-128 RTN INT4 for the down projection required 36 scaled reduction
+  groups and regressed the complete primitive to about 0.72 ms, so BF16 down is
+  retained until calibrated quantization and a better reduction kernel exist;
+- reusing 64-row tiles at M=128, 256, and 384 produced native/BF16 ratios of
+  1.1494, 1.2100, and 1.2226; a 128-row specialization at M=128 was worse at
+  1.5038. The callable production wrapper therefore dispatches natively only at
+  exactly 64 flattened rows.
+
+Reproduction sources are `experiments/metal4-mpp/benchmark_metal4_ffn.py`,
+`experiments/metal4-mpp/benchmark_metal4_encoder.py`, and
+`experiments/metal4-mpp/legacy_tensor_binding_probe.m`. The machine-readable
+acceptance and negative-control receipt is
+`benchmarks/metal4-mpp-ffn-20260801.json`. The next optimization boundary is a
+larger Metal 4 region (at least an entire encoder layer) or a future MLX Metal 4
+submission backend; another isolated FFN wrapper cannot remove the measured
+queue tax.
+
+That larger-region probe was subsequently implemented for the fixed layer-10
+attention path. One Metal 4 command buffer now performs operator RMSNorm, one
+K-major fused QKV BF16 MPP projection, per-head Q/K RMSNorm and nontraditional
+RoPE, 16-query-head/8-KV-head grouped-query attention, BF16 output projection,
+residual plus FFN RMSNorm, calibrated INT4 gate/up SwiGLU, and BF16 down plus
+residual. The working attention layout required both QKV and output weights to
+be physically transposed into K-major storage; using ordinary N-by-K storage
+produced cosine 0.844 despite correct tensor extents.
+
+After the layout correction, the complete native layer reached cosine
+0.999994 versus dense BF16 and measured 0.5288 ms versus 0.5438 ms, a 2.4%
+isolated layer win. The full encoder nevertheless remained slower: 5.9456 ms
+native versus 5.6292 ms BF16, ratio 1.0563x with a 95% paired bootstrap interval
+of 1.0527-1.0611. Batching independent fixed-length sequences in one submission
+also failed to cross over: native/dense layer ratios were 1.0431x at B=2 and
+1.1720x at B=4. The MPP gate/up schedule loses efficiency as flattened rows
+grow, while the BF16 control becomes more efficient.
+
+The decisive conclusion is therefore narrower than “fuse a layer.” Any region
+that returns to MLX's legacy queue still pays roughly the same end-to-end tax.
+The next viable boundary must cover multiple contiguous encoder layers, or MLX
+itself must acquire a Metal 4 submission backend. The fixed attention-layer
+primitive remains an opt-in research path (`CODE_EMBEDDING_METAL4_INT4=layer`),
+not a production dispatch.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is

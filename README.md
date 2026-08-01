@@ -90,9 +90,17 @@ CUDA_HOME=/usr/local/cuda-12.6 code-embedding-metal-int4-calibrate \
 ```
 
 The RTN control is not accepted for production: it loses 2.03% relative MRR on
-4,096 held-out rows. The kernel wins for flattened `M <= 384` and loses from
-`M >= 512`, so the runtime must preserve the BF16 fallback. Exact timings,
-hashes, and the pending P100 status are in
+4,096 held-out rows. The complete M=64 Metal 4 FFN primitive is 11.43% faster
+than the matched BF16 FFN, but the current one-layer encoder integration is
+5.94% slower because MLX still uses a separate legacy command queue. The
+opt-in `CODE_EMBEDDING_METAL4_INT4=1` wrapper therefore remains a development
+probe, requires the accompanying experimental MLX source changes, and is never
+enabled by default. It dispatches only at exactly 64 flattened rows and falls
+back to dense BF16 elsewhere. `CODE_EMBEDDING_METAL4_INT4=layer` widens the
+probe to fixed B=1..4, L=64 attention+FFN regions; its isolated B=1 layer is
+2.4% faster, but its current full encoder is still 5.63% slower and is likewise
+not a production path. Exact timings, hashes, negative controls, and the pending
+P100 status are in
 [`docs/METAL_KERNEL_LAB.md`](docs/METAL_KERNEL_LAB.md).
 
 ## Run natively on Apple Silicon
@@ -132,6 +140,18 @@ code-embedding-serve --port 1235
 
 The GEMM policy requires the separate pinned MLX patch below. It is opt-in and
 specific to the measured 350M projection geometries on `applegpu_g16s`.
+
+The Metal 4 MPP research path is packaged as a second patch applied after the
+active-QMM patch:
+
+```bash
+git apply patches/mlx-v0.32-active-qmm-native-epilogues.patch
+git apply patches/mlx-metal4-mpp-int4-layer.patch
+```
+
+It requires macOS 26.4 or newer and is deliberately not part of the default
+runtime because the current whole-encoder acceptance result is slower than
+BF16.
 
 See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
 contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal

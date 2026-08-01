@@ -176,13 +176,28 @@ class Lfm2CodeMLX:
             self.model.set_dtype(getattr(mx, qmm_dtype_name))
         self.megakernel_layers = 0
         self.dense_cache_layers = 0
+        self.metal4_int4_layers = 0
         megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
         dense_cache_mode = os.environ.get("CODE_EMBEDDING_DENSE_CACHE")
-        if megakernel_mode and dense_cache_mode:
+        metal4_int4_mode = os.environ.get("CODE_EMBEDDING_METAL4_INT4")
+        if sum(bool(mode) for mode in (megakernel_mode, dense_cache_mode, metal4_int4_mode)) > 1:
             raise ValueError(
-                "CODE_EMBEDDING_MEGAKERNEL and CODE_EMBEDDING_DENSE_CACHE "
-                "cannot be enabled together"
+                "CODE_EMBEDDING_MEGAKERNEL, CODE_EMBEDDING_DENSE_CACHE, and "
+                "CODE_EMBEDDING_METAL4_INT4 are mutually exclusive"
             )
+        if metal4_int4_mode:
+            if metal4_int4_mode == "layer":
+                from .metal4_mpp import install_metal4_int4_attention_layers
+
+                self.metal4_int4_layers = install_metal4_int4_attention_layers(
+                    self.model, model_path
+                )
+            else:
+                from .metal4_mpp import install_metal4_int4_ffns
+
+                self.metal4_int4_layers = install_metal4_int4_ffns(
+                    self.model, model_path
+                )
         if dense_cache_mode:
             from .metal_dense_cache import install_calibrated_dense_cache
 
