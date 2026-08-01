@@ -9,7 +9,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from .metal_tile_benchmark import file_sha256, timed_pair
+from .metal_tile_benchmark import mlx_runtime_receipt, timed_pair
 
 
 @dataclass(frozen=True)
@@ -41,11 +41,19 @@ class Tile:
         # The loader assigns an integral number of packed reads to every thread
         # for both MXFP4 and MXFP8 layers in the mixed artifact.
         activation_integral = (self.bm * self.bk) % self.threads == 0
-        weight_integral = all(
-            ((self.bk * self.bn) // pack_factor) % self.threads == 0
-            for pack_factor in (1, 2)
-        )
-        return activation_integral and weight_integral
+        if not activation_integral:
+            return False
+        activation_reads = (self.bm * self.bk) // self.threads
+        if activation_reads > self.bk or self.bk % activation_reads:
+            return False
+        for pack_factor in (1, 2):
+            packed_values = (self.bk * self.bn) // pack_factor
+            if packed_values % self.threads:
+                return False
+            weight_reads = max(1, packed_values // self.threads)
+            if weight_reads * pack_factor > 32:
+                return False
+        return True
 
     def environment(self) -> dict[str, str]:
         return {
@@ -192,12 +200,7 @@ def main() -> None:
             "schema_version": 1,
             "study_name": study.study_name,
             "storage": args.storage,
-            "runtime": {
-                "mlx_core_path": str(Path(mx.__file__).resolve()),
-                "mlx_core_sha256": file_sha256(Path(mx.__file__).resolve()),
-                "device": str(mx.default_device()),
-                "device_info": mx.device_info(),
-            },
+            "runtime": mlx_runtime_receipt(mx),
             "configuration": {
                 "bf16": str(args.bf16),
                 "quantized": str(args.quantized),

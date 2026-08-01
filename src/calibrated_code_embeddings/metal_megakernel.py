@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 
 HIDDEN_SIZE = 1024
 INTERMEDIATE_SIZE = 2560
@@ -461,6 +462,44 @@ class MxfpNativeDualFfn:
         return residual + self.w2(activated)
 
 
+class MxfpNativeResidualFfn:
+    """Native quantized down projection with an in-register residual epilogue."""
+
+    def __init__(self, feed_forward) -> None:
+        import mlx.core as mx
+        import mlx.nn as nn
+
+        w2 = feed_forward.w2
+        if w2.mode not in {"mxfp4", "mxfp8"} or w2.group_size != GROUP_SIZE:
+            raise ValueError("w2 is not native group-32 MX quantization")
+        expected_bits = 4 if w2.mode == "mxfp4" else 8
+        if w2.bits != expected_bits:
+            raise ValueError(f"w2 has inconsistent {w2.mode} bit width")
+        self.w1 = feed_forward.w1
+        self.w2 = w2
+        self.w3 = feed_forward.w3
+        self.minimum_rows = int(os.environ.get("CODE_EMBEDDING_RESIDUAL_MIN_ROWS", "1024"))
+        self._fused_down = mx.fast.quantized_matmul_residual
+        self._gpu = mx.gpu
+        self._silu = nn.silu
+
+    def with_residual(self, values, residual):
+        activated = self._silu(self.w1(values)) * self.w3(values)
+        rows = values.size // values.shape[-1]
+        if rows < self.minimum_rows:
+            return residual + self.w2(activated)
+        return self._fused_down(
+            activated,
+            self.w2.weight,
+            self.w2.scales,
+            residual,
+            self.w2.group_size,
+            self.w2.bits,
+            self.w2.mode,
+            stream=self._gpu,
+        )
+
+
 def install_lfm2_mxfp4_megakernels(model, *, full: bool = False) -> int:
     """Replace every compatible LFM FFN and return the number installed."""
     installed = 0
@@ -496,6 +535,22 @@ def install_lfm2_native_dual_mx_ffns(model) -> int:
     for layer in model.layers:
         try:
             layer.feed_forward = MxfpNativeDualFfn(layer.feed_forward)
+        except (AttributeError, ValueError):
+            continue
+        installed += 1
+    return installed
+
+
+def install_lfm2_native_residual_mx_ffns(model) -> int:
+    """Install the native quantized down-plus-residual primitive when available."""
+    import mlx.core as mx
+
+    if not hasattr(mx.fast, "quantized_matmul_residual"):
+        return 0
+    installed = 0
+    for layer in model.layers:
+        try:
+            layer.feed_forward = MxfpNativeResidualFfn(layer.feed_forward)
         except (AttributeError, ValueError):
             continue
         installed += 1

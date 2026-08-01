@@ -16,8 +16,9 @@ primitive, not evidence that the full encoder or ingestion workload improved.
 - Important correction: MLX 0.32.0 enables NAX only for generation 17 or newer
   (`Device::is_nax_available()`); the M4 Max is generation 16. Every accepted M4
   result must therefore exercise `fp_quantized.h`, not `fp_quantized_nax.h`.
-- Encoder: `LFM2.5-Encoder-230M-Code`, hidden width 1024, FFN width 2560,
-  14 layers.
+- Current acceptance encoder: `LFM2.5-Encoder-350M-Code`, hidden width 1024,
+  FFN width 4608, 16 layers. Sections explicitly labelled as earlier 230M
+  measurements retain their original 2560-wide, 14-layer context.
 - Controls: the immutable BF16 artifact and the retrieval-calibrated dynamic
   MXFP4/MXFP8 artifact. Pure MXFP4 is useful for isolating kernels but has already
   failed the retrieval-quality gate and cannot establish a production win.
@@ -113,9 +114,9 @@ not a compilation failure. This prototype also did not use MLX's optimized
 
 ## Acceptance gates for every tile candidate
 
-1. Low-level BF16 versus MXFP4/MXFP8 QMM across the exact LFM projection shapes:
-   1024-to-2560, 2560-to-1024, and 1024-to-1024.
-2. Full 14-layer encoder latency for the frozen shape matrix.
+1. Low-level BF16 versus MXFP4/MXFP8 QMM across the exact current LFM projection
+   shapes, including 1024-to-4608, 4608-to-1024, and 1024-to-1024.
+2. Full 16-layer encoder latency for the frozen shape matrix.
 3. Same-process A/B with compilation warm-up and synchronized `mx.eval`.
 4. Numerical parity against the unmodified MLX quantized path.
 5. Held-out retrieval metrics against BF16; a faster pure-MXFP4 artifact that
@@ -217,9 +218,85 @@ passes the experimental numerical gate but does not override the performance
 rejection or the still-required held-out retrieval gate.
 
 The exact native source changes are retained as
-`patches/mlx-v0.32-active-qmm-native-dual.patch`. `git apply --check` passes against
-the pinned upstream v0.32.0 commit. The patch intentionally excludes every
-invalidated NAX experiment.
+`patches/mlx-v0.32-active-qmm-native-epilogues.patch`. `git apply --check` passes
+against the pinned upstream v0.32.0 commit. The patch intentionally excludes
+every invalidated NAX experiment.
+
+### Native down projection plus residual epilogue
+
+The next native primitive keeps the `w2` accumulators live and adds the residual
+through the existing `BlockMMA` epilogue before one final store. Direct layer-0
+`w2` measurements showed the intended small gain once the flattened row count
+was large: roughly 1-3% at 1024-6144 rows, with a larger regression at 128 rows.
+
+That primitive did not improve the full encoder. A 1024-row threshold and an
+always-fused policy were both approximately flat to 1.6% slower in interleaved
+same-process A/B. Caching the Python fast-function lookups did not recover the
+loss. The fused arithmetic is numerically valid, but the custom primitive and
+scheduling overhead is larger than the elementwise add it removes. It remains
+an opt-in experiment under `CODE_EMBEDDING_MEGAKERNEL=native-residual`, not an
+accepted production policy. The separate-process control receipts end in
+`residual-base-m4.json` and `native-residual1024-m4.json`.
+
+### Per-shape active-QMM searches
+
+A fixed tile hides real shape specialization. Three 40-trial searches over the
+active simdgroup kernel found different best schedules:
+
+| Shape | Best BM/BN/BK/WM/WN | Quantized/BF16 latency |
+|---|---|---:|
+| 128 x 4 | 64/32/32/1/4 | 1.0499x |
+| 384 x 1 | 32/32/32/2/1 | 1.0427x |
+| 384 x 16 | 64/64/32/1/4 | 1.0319x |
+
+The searches narrow the gap but do not beat BF16. They also establish that the
+next scheduler must see projection geometry as well as flattened M: a single
+global environment tile cannot be optimal for the 512-, 1024-, 3072-, and
+4608-wide projections in this encoder. The receipts are the three
+`optuna-active-*.json` files under `benchmarks/metal-tiles/`.
+
+### Projection-geometry shape policy
+
+The follow-up sweep round-robins five valid active-QMM tiles within every trial
+across seven representative FFN, convolution, and attention projections. This
+was necessary because the first sequential sweep became thermally bimodal and
+produced a false 60% outlier. That invalid receipt is retained with
+`sequential-invalid` in its name; it must not be used for scheduler decisions.
+
+The corrected sweep showed a 0.9725 geometric-mean oracle latency relative to
+the retained fixed `BM64/BN32/BK32/WM1/WN2` tile across 35 projection/row
+combinations. The selected tile depends on flattened M, N, K, and sometimes MX
+mode. An opt-in backend policy, `MLX_QMM_SHAPE_POLICY=lfm25_350m`, encodes the
+measured exact 350M geometries while leaving unmeasured shapes on the retained
+fixed tile.
+
+In a fresh full-encoder run the policy reduced quantized latency from 26.002 to
+25.348 ms at 128-by-4 and from 20.566 to 19.843 ms at 384-by-1, improvements of
+2.5% and 3.5%. The corresponding quantized/BF16 ratios improved from 1.0744 to
+1.0479 and from 1.0747 to 1.0305. Other shapes were roughly flat to 0.8% faster,
+apart from noise-level regressions at shapes whose flattened M was not changed.
+This policy is retained as a real kernel-scheduling improvement, but it still
+does not pass the all-shape BF16 gate. The control and policy receipts end in
+`projection-policy-control-m4.json` and
+`projection-policy-lfm25-350m-m4.json`; both hash the policy backend as
+`14d5f520002cdce099f6aa5d7c7d87c99172c592c785f86449d9e665fe1b6c04`.
+
+### Rejected E8M0 SIMD scale sharing
+
+Adjacent lanes decode weights with a shared E8M0 block scale, so broadcasting a
+single decoded scale looked like a cheap way to remove redundant loads and
+conversions. A first implementation used `simd_broadcast` with a lane-dependent
+source index. Metal requires that source index to be uniform; the kernel ran but
+corrupted the full-encoder result. This is an important correctness trap.
+
+Replacing it with `simd_shuffle` restored projection and full-encoder parity,
+but made most shapes slower. The shuffle cost exceeded the saved scale work;
+only the hottest 384-by-16 result moved in the favorable direction, which was
+not enough to retain the change. The source was reverted, and rebuilding
+returned `libmlx.dylib` to SHA-256
+`513c2fa5e615c027016a0a5292ab65cf53b0864e4fd1fd5f2048c1948e760068`.
+Both failed receipts remain in `benchmarks/metal-tiles/` so this path is not
+rediscovered without its correctness and performance history.
 
 ### Stacked native gate/up dispatch
 
@@ -268,8 +345,9 @@ physically visible. A real ROCm 7.14 / PyTorch 2.12 matrix benchmark measured th
 RX 5700 at a stable 0.522-0.524 TFLOP/s FP64 for square GEMMs of size 2048, 4096,
 and 6144. Its FP32 result was 4.69-4.91 TFLOP/s in the same harness.
 
-The installed NVIDIA environment is PyTorch 2.13 with CUDA 13 and is excluded
-from new work. NVIDIA's CUDA 13 release notes confirm that offline compilation
+The historically installed NVIDIA environment was PyTorch 2.13 with CUDA 13 and
+is excluded from new work; it is not an accepted benchmark or build lane.
+NVIDIA's CUDA 13 release notes confirm that offline compilation
 and library support for Pascal was removed at 13.0. The repository now pins
 PyTorch to 2.13.0 from the official CUDA 12.6 index. Direct inspection of the
 official wheel's `libtorch_cuda.so` found explicit
@@ -290,7 +368,8 @@ retaining CUDA 12.6 and Pascal code.
 The target split is deliberate:
 
 - P100 (`sm_60`) owns coarse, separable FP64 surrogate/optimizer stages under
-  CUDA 12.6. It is accepted by the compatibility probe when BF16 is not needed.
+  CUDA 12.6. All new CUDA environments must stay below CUDA 13. It is accepted
+  by the compatibility probe when BF16 is not needed.
 - RTX 3090 Ti owns BF16 model execution and CUDA kernel work. A P100 is rejected
   for these stages because it does not report native BF16 support.
 - `CUDA_HOME` must point at an explicit 12.6 toolkit when compiling extensions;

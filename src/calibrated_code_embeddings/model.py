@@ -173,6 +173,10 @@ class Lfm2CodeMLX:
             from .metal_megakernel import install_lfm2_native_dual_mx_ffns
 
             self.megakernel_layers = install_lfm2_native_dual_mx_ffns(self.model)
+        elif megakernel_mode == "native-residual":
+            from .metal_megakernel import install_lfm2_native_residual_mx_ffns
+
+            self.megakernel_layers = install_lfm2_native_residual_mx_ffns(self.model)
         elif megakernel_mode in {"1", "fused", "full"}:
             from .metal_megakernel import install_lfm2_mxfp4_megakernels
 

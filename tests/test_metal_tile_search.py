@@ -10,3 +10,5 @@ def test_tile_constraints() -> None:
     assert Tile(64, 32, 32, 4, 2).valid()
     assert not Tile(128, 64, 64, 3, 2).valid()
     assert not Tile(256, 128, 128, 8, 8).valid()
+    assert not Tile(256, 128, 32, 1, 2).valid()
+    assert not Tile(64, 64, 64, 1, 2).valid()

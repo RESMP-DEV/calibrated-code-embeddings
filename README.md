@@ -86,8 +86,9 @@ See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the a
 contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal
 kernels. `docs/METAL_KERNEL_LAB.md` records the silicon-probed M4 experiments and
 rejections. The corresponding clean MLX v0.32 patch is
-`patches/mlx-v0.32-active-qmm-native-dual.patch`; it adds active simdgroup-QMM tile
-controls and the experimental native dual gate/up SwiGLU primitive. Apply it only to
-the pinned MLX v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts.
+`patches/mlx-v0.32-active-qmm-native-epilogues.patch`; it adds active simdgroup-QMM
+tile controls, the measured 350M projection-shape policy, and experimental dual
+gate/up SwiGLU and down-plus-residual primitives. Apply it only to the pinned MLX
+v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts.
 Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
 Open License v1.0 and its attribution and commercial-use conditions.

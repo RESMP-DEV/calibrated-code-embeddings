@@ -1,0 +1,529 @@
+{
+  "schema_version": 1,
+  "study_name": "lfm25-m4-active-384x16-v1",
+  "storage": "sqlite:///benchmarks/metal-tiles/optuna-active-384x16.sqlite3",
+  "runtime": {
+    "mlx_core_path": "/private/tmp/mlx-metal-probe.OZZvE0/python/mlx/core.cpython-313-darwin.so",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "device": "Device(gpu, 0)",
+    "device_info": {
+      "device_name": "Apple M4 Max",
+      "max_recommended_working_set_size": 115448725504,
+      "memory_size": 137438953472,
+      "architecture": "applegpu_g16s",
+      "max_buffer_length": 86586540032,
+      "resource_limit": 499000
+    }
+  },
+  "configuration": {
+    "bf16": "artifacts/LFM2.5-Encoder-350M-Code-BF16",
+    "quantized": "artifacts/LFM2.5-Encoder-350M-Code-Dynamic-MXFP4-MXFP8",
+    "shapes": [
+      [
+        384,
+        16
+      ]
+    ],
+    "warmups": 2,
+    "repeats": 5
+  },
+  "trial_counts": {
+    "RUNNING": 0,
+    "COMPLETE": 24,
+    "PRUNED": 16,
+    "FAIL": 0,
+    "WAITING": 0
+  },
+  "frontier": [
+    {
+      "number": 31,
+      "score": 1.0319270478993758,
+      "params": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 4
+      },
+      "user_attrs": {
+        "constraints": [
+          0.03192704789937584
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3048955840058625,
+            "quantized_median_seconds": 0.3146299999207258,
+            "ratio": 1.0319270478993758,
+            "bf16_samples_seconds": [
+              0.3044818330090493,
+              0.30450766696594656,
+              0.3048955840058625,
+              0.30505233292933553,
+              0.30548908293712884
+            ],
+            "quantized_samples_seconds": [
+              0.3141592500032857,
+              0.31445166596677154,
+              0.3146299999207258,
+              0.3147698750253767,
+              0.3150258749956265
+            ]
+          }
+        ],
+        "threadgroup_bytes": 10240,
+        "threads": 128,
+        "tile": {
+          "bm": 64,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 4
+        },
+        "worst_ratio": 1.0319270478993758
+      }
+    },
+    {
+      "number": 30,
+      "score": 1.0323950013501324,
+      "params": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 4
+      },
+      "user_attrs": {
+        "constraints": [
+          0.0323950013501324
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3033132499549538,
+            "quantized_median_seconds": 0.31313908309675753,
+            "ratio": 1.0323950013501324,
+            "bf16_samples_seconds": [
+              0.30315512500237674,
+              0.3032902500126511,
+              0.3033132499549538,
+              0.30382966704200953,
+              0.3048051670193672
+            ],
+            "quantized_samples_seconds": [
+              0.31240012496709824,
+              0.31280045805033296,
+              0.31313908309675753,
+              0.31349920900538564,
+              0.3137014590902254
+            ]
+          }
+        ],
+        "threadgroup_bytes": 10240,
+        "threads": 128,
+        "tile": {
+          "bm": 64,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 4
+        },
+        "worst_ratio": 1.0323950013501324
+      }
+    },
+    {
+      "number": 28,
+      "score": 1.0422945837656237,
+      "params": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.04229458376562367
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.30395241698715836,
+            "quantized_median_seconds": 0.3168079579481855,
+            "ratio": 1.0422945837656237,
+            "bf16_samples_seconds": [
+              0.29819637502077967,
+              0.30355720897205174,
+              0.30395241698715836,
+              0.30424004199448973,
+              0.3048782499972731
+            ],
+            "quantized_samples_seconds": [
+              0.3165613330202177,
+              0.31663783406838775,
+              0.3168079579481855,
+              0.31755833292845637,
+              0.31880654103588313
+            ]
+          }
+        ],
+        "threadgroup_bytes": 10240,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.0422945837656237
+      }
+    },
+    {
+      "number": 25,
+      "score": 1.0462732382756503,
+      "params": {
+        "bm": 64,
+        "bn": 32,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.04627323827565033
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3041345829842612,
+            "quantized_median_seconds": 0.3182078750105575,
+            "ratio": 1.0462732382756503,
+            "bf16_samples_seconds": [
+              0.303269708994776,
+              0.3040299159474671,
+              0.3041345829842612,
+              0.3043016670271754,
+              0.3046595409978181
+            ],
+            "quantized_samples_seconds": [
+              0.317687459057197,
+              0.3179725840454921,
+              0.3182078750105575,
+              0.31849470792803913,
+              0.31870762491598725
+            ]
+          }
+        ],
+        "threadgroup_bytes": 7680,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 32,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.0462732382756503
+      }
+    },
+    {
+      "number": 26,
+      "score": 1.047417965500579,
+      "params": {
+        "bm": 64,
+        "bn": 32,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.047417965500579085
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3042587920790538,
+            "quantized_median_seconds": 0.3186861249851063,
+            "ratio": 1.047417965500579,
+            "bf16_samples_seconds": [
+              0.30340941599570215,
+              0.30403079197276384,
+              0.3042587920790538,
+              0.30496062501333654,
+              0.3052974159363657
+            ],
+            "quantized_samples_seconds": [
+              0.31827874993905425,
+              0.31854758400004357,
+              0.3186861249851063,
+              0.3189095830311999,
+              0.3198505420004949
+            ]
+          }
+        ],
+        "threadgroup_bytes": 7680,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 32,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.047417965500579
+      }
+    },
+    {
+      "number": 24,
+      "score": 1.0498587421356658,
+      "params": {
+        "bm": 64,
+        "bn": 32,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.04985874213566577
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.29966074996627867,
+            "quantized_median_seconds": 0.31460145802702755,
+            "ratio": 1.0498587421356658,
+            "bf16_samples_seconds": [
+              0.2993074579862878,
+              0.2995683749904856,
+              0.29966074996627867,
+              0.3000390420202166,
+              0.3008520839503035
+            ],
+            "quantized_samples_seconds": [
+              0.3129935829201713,
+              0.3137280830414966,
+              0.31460145802702755,
+              0.31476500001735985,
+              0.3150550830177963
+            ]
+          }
+        ],
+        "threadgroup_bytes": 7680,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 32,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.0498587421356658
+      }
+    },
+    {
+      "number": 3,
+      "score": 1.0526235629133691,
+      "params": {
+        "bm": 64,
+        "bn": 32,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.052623562913369115
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.2673129169270396,
+            "quantized_median_seconds": 0.2813798750285059,
+            "ratio": 1.0526235629133691,
+            "bf16_samples_seconds": [
+              0.26372649997938424,
+              0.26690087490715086,
+              0.2673129169270396,
+              0.26908145810011774,
+              0.2694682090077549
+            ],
+            "quantized_samples_seconds": [
+              0.27832529100123793,
+              0.27833170897793025,
+              0.2813798750285059,
+              0.2818871249910444,
+              0.2837007499765605
+            ]
+          }
+        ],
+        "threadgroup_bytes": 7680,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 32,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.0526235629133691
+      }
+    },
+    {
+      "number": 33,
+      "score": 1.0570221717267931,
+      "params": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 4
+      },
+      "user_attrs": {
+        "constraints": [
+          0.057022171726793136
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3125012500677258,
+            "quantized_median_seconds": 0.33032075001392514,
+            "ratio": 1.0570221717267931,
+            "bf16_samples_seconds": [
+              0.31003754190169275,
+              0.31240483396686614,
+              0.3125012500677258,
+              0.3148847499396652,
+              0.3334485830273479
+            ],
+            "quantized_samples_seconds": [
+              0.32794020895380527,
+              0.3299684579251334,
+              0.33032075001392514,
+              0.33271845802664757,
+              0.3692482919432223
+            ]
+          }
+        ],
+        "threadgroup_bytes": 10240,
+        "threads": 128,
+        "tile": {
+          "bm": 64,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 4
+        },
+        "worst_ratio": 1.0570221717267931
+      }
+    },
+    {
+      "number": 37,
+      "score": 1.0780101194964196,
+      "params": {
+        "bm": 64,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 2
+      },
+      "user_attrs": {
+        "constraints": [
+          0.07801011949641956
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.3746933749644086,
+            "quantized_median_seconds": 0.4039232499198988,
+            "ratio": 1.0780101194964196,
+            "bf16_samples_seconds": [
+              0.3673310000449419,
+              0.3745320829330012,
+              0.3746933749644086,
+              0.37895558401942253,
+              0.3789985839975998
+            ],
+            "quantized_samples_seconds": [
+              0.39773729105945677,
+              0.39948079106397927,
+              0.4039232499198988,
+              0.40506691695190966,
+              0.41093462496064603
+            ]
+          }
+        ],
+        "threadgroup_bytes": 10240,
+        "threads": 64,
+        "tile": {
+          "bm": 64,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 2
+        },
+        "worst_ratio": 1.0780101194964196
+      }
+    },
+    {
+      "number": 34,
+      "score": 1.0789018932699288,
+      "params": {
+        "bm": 32,
+        "bn": 64,
+        "bk": 32,
+        "wm": 1,
+        "wn": 4
+      },
+      "user_attrs": {
+        "constraints": [
+          0.0789018932699288
+        ],
+        "measurements": [
+          {
+            "sequence_length": 384,
+            "batch_size": 16,
+            "bf16_median_seconds": 0.33326724998187274,
+            "quantized_median_seconds": 0.35956266697030514,
+            "ratio": 1.0789018932699288,
+            "bf16_samples_seconds": [
+              0.32222670793998986,
+              0.3250916670076549,
+              0.33326724998187274,
+              0.34611066593788564,
+              0.37210745899938047
+            ],
+            "quantized_samples_seconds": [
+              0.3569888329366222,
+              0.35933054191991687,
+              0.35956266697030514,
+              0.3709930001059547,
+              0.37761379103176296
+            ]
+          }
+        ],
+        "threadgroup_bytes": 7680,
+        "threads": 128,
+        "tile": {
+          "bm": 32,
+          "bn": 64,
+          "bk": 32,
+          "wm": 1,
+          "wn": 4
+        },
+        "worst_ratio": 1.0789018932699288
+      }
+    }
+  ]
+}
