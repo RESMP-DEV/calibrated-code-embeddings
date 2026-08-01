@@ -5,6 +5,7 @@ from calibrated_code_embeddings.paired_bootstrap import (
     load_paired_embeddings,
     paired_bootstrap,
     reciprocal_ranks,
+    sha256_file,
 )
 
 
@@ -38,3 +39,5 @@ def test_load_paired_embeddings_rejects_reordered_rows(tmp_path) -> None:
 
     with pytest.raises(ValueError, match="row order"):
         load_paired_embeddings(candidate, reference)
+
+    assert sha256_file(candidate) != sha256_file(reference)

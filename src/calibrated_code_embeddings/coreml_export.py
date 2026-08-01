@@ -180,6 +180,7 @@ def export_shape(
     )
     convert_seconds = time.perf_counter() - started
     float_path = output_path.with_name(output_path.stem + f"-{precision_mode}.mlpackage")
+    float_path.parent.mkdir(parents=True, exist_ok=True)
     float_model.save(float_path)
 
     float_cpu_model = ct.models.MLModel(str(float_path), compute_units=ct.ComputeUnit.CPU_ONLY)

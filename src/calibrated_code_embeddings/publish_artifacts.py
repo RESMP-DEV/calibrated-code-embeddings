@@ -7,6 +7,8 @@ import json
 import shutil
 from pathlib import Path
 
+from .manifest import build_manifest
+
 CORPUS_RECEIPTS = {
     "train": (42626, "426ebfaad34b14d7627ba6e668ae36e08e548c9d057b0edc208bcfa6fe527629"),
     "validation": (5319, "9ac88b3138de4ca94c2ef3a87ccf19381fc76265c2bc9d65b4791983d0315096"),
@@ -271,6 +273,7 @@ def assemble(
                 _card(artifact, size, variant, results, cuda_result, bootstrap),
                 encoding="utf-8",
             )
+            build_manifest(artifact)
             built.append(artifact)
     return built
 

@@ -28,10 +28,12 @@ Cross-encoder ranking teacher:
 Its 4B cost control is pinned at revision
 `22e683669bc0f0bd69640a1354a6d0aebcfeede5`.
 
-Both teachers must first run the frozen 6,995-pair code-retrieval benchmark with the same
-input caps and candidate pool. The 4B teacher is used for bulk target generation only if
-its matched result is effectively tied with 8B; otherwise 8B remains the teacher. The
-existing calibrated Jina 1.5B result is an evaluation control, not a distillation source.
+Both teachers must first run the 5,319-pair validation split with the same input caps and
+candidate pool. The 4B teacher is used for bulk target generation only if its matched
+validation result is effectively tied with 8B; otherwise 8B remains the teacher. The
+frozen 6,995-pair test split remains untouched until the teacher and final student
+candidate are selected. The existing calibrated Jina 1.5B result is an evaluation
+control, not a distillation source.
 
 ## Training targets
 

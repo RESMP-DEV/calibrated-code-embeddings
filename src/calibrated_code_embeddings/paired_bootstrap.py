@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
 
 
 def reciprocal_ranks(queries: np.ndarray, passages: np.ndarray, chunk: int = 256) -> np.ndarray:
@@ -87,6 +96,14 @@ def main() -> None:
         reference_scores,
         samples=args.samples,
         seed=args.seed,
+    )
+    result.update(
+        {
+            "candidate_embeddings": args.candidate.name,
+            "candidate_embeddings_sha256": sha256_file(args.candidate),
+            "reference_embeddings": args.reference.name,
+            "reference_embeddings_sha256": sha256_file(args.reference),
+        }
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"
