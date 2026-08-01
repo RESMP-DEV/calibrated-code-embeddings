@@ -6,9 +6,9 @@ Publish three model repositories per trained backbone:
 - the activation-calibrated block-GPTQ MXFP4 encoder for native MLX.
 - the activation-calibrated block-GPTQ MXFP8 encoder for native MLX.
 
-Native RTN MXFP4 is a required matched benchmark control but is not a release artifact by
-default. Nomic and the existing calibrated Jina model are external baselines and must not
-be described as architecture-matched controls.
+Native RTN MXFP4 and native RTN MXFP8 are required matched benchmark controls but are not
+release artifacts by default. Nomic and the existing calibrated Jina model are external
+baselines and must not be described as architecture-matched controls.
 
 Every public repository must contain:
 
@@ -21,6 +21,6 @@ Every public repository must contain:
 - matched held-out results, including regressions and uncertainty;
 - direct Transformers or MLX usage matching the artifact type.
 
-Do not claim that calibrated MXFP4 beats BF16, Nomic, or Jina unless the held-out receipts
-support that exact comparison. The repository's MIT license applies to workbench code,
-not to LFM-derived weights.
+Do not claim that calibrated MXFP4 or MXFP8 beats BF16, Nomic, or Jina unless the held-out
+receipts support that exact comparison. The repository's MIT license applies to workbench
+code, not to LFM-derived weights.

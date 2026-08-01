@@ -24,7 +24,11 @@ def stage_artifact(source: Path, release_root: Path) -> Path:
     if destination.exists():
         raise FileExistsError(f"refusing to overwrite staged release {destination}")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(source, destination)
+    shutil.copytree(
+        source,
+        destination,
+        ignore=shutil.ignore_patterns("*.mlpackage", "*.mlmodelc", "*.report.json"),
+    )
     return destination
 
 
@@ -58,6 +62,8 @@ def _card(
     bootstrap: dict[str, object],
 ) -> str:
     training = _read(artifact / "training_report.json")
+    training_rows = int(training["train_rows"])
+    source_training_rows = int(training["source_train_rows"])
     base_model = str(training["source_model"])
     revision = str(training["source_revision"])
     quantized = variant in {"MXFP4-GPTQ", "MXFP8-GPTQ"}
@@ -182,8 +188,9 @@ quality win.
 {usage}
 ## Training and data receipts
 
-Full-backbone symmetric in-batch InfoNCE training used 24,626 language-balanced pairs,
-two epochs, batch size 32, learning rate 2e-5, temperature 0.05, and seed 17. The
+Full-backbone symmetric in-batch InfoNCE training used {training_rows:,}
+language-balanced pairs selected from the {source_training_rows:,}-row source training
+split, two epochs, batch size 32, learning rate 2e-5, temperature 0.05, and seed 17. The
 training report records the NVIDIA RTX A6000 runtime and validation history.
 
 {receipt_lines}

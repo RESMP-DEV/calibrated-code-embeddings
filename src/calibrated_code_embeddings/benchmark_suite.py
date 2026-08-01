@@ -56,6 +56,8 @@ def top_k_overlap(
 
 def run(args: argparse.Namespace) -> dict[str, object]:
     rows = load_rows(args.corpus, args.limit)
+    row_ids = np.asarray([str(row["pair_id"]) for row in rows])
+    corpus_sha256 = hashlib.sha256(args.corpus.read_bytes()).hexdigest()
     languages = np.asarray([str(row["language"]) for row in rows])
     model = load_mlx_embedding_model(args.model)
     started = time.perf_counter()
@@ -98,7 +100,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         "quantization": model.config.get("quantization", "bf16"),
         "artifact_bytes": artifact_bytes(args.model),
         "corpus": str(args.corpus),
-        "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
+        "corpus_sha256": corpus_sha256,
         "samples": len(rows),
         "input_limits": {
             "max_query_chars": args.max_query_chars,
@@ -118,6 +120,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         with np.load(args.reference_embeddings) as reference:
             reference_queries = reference["queries"]
             reference_passages = reference["passages"]
+            reference_row_ids = reference["row_ids"]
+            reference_corpus_sha256 = str(reference["corpus_sha256"].item())
+        if reference_corpus_sha256 != corpus_sha256 or not np.array_equal(
+            reference_row_ids, row_ids
+        ):
+            raise ValueError("reference embedding corpus identity or row order does not match")
         if reference_queries.shape != queries.shape or reference_passages.shape != passages.shape:
             raise ValueError("reference embedding shapes do not match")
         result["drift"] = {
@@ -129,7 +137,13 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         }
     if args.embeddings_output:
         args.embeddings_output.parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(args.embeddings_output, queries=queries, passages=passages)
+        np.savez_compressed(
+            args.embeddings_output,
+            queries=queries,
+            passages=passages,
+            row_ids=row_ids,
+            corpus_sha256=np.asarray(corpus_sha256),
+        )
     return result
 
 

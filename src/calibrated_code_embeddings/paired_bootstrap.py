@@ -50,6 +50,25 @@ def paired_bootstrap(
     }
 
 
+def load_paired_embeddings(candidate_path: Path, reference_path: Path):
+    with np.load(candidate_path) as candidate, np.load(reference_path) as reference:
+        required = {"queries", "passages", "row_ids", "corpus_sha256"}
+        for label, receipt in (("candidate", candidate), ("reference", reference)):
+            missing = required - set(receipt.files)
+            if missing:
+                raise ValueError(f"{label} receipt is missing: {', '.join(sorted(missing))}")
+        if str(candidate["corpus_sha256"].item()) != str(reference["corpus_sha256"].item()):
+            raise ValueError("candidate and reference corpus hashes do not match")
+        if not np.array_equal(candidate["row_ids"], reference["row_ids"]):
+            raise ValueError("candidate and reference row order does not match")
+        return (
+            candidate["queries"].copy(),
+            candidate["passages"].copy(),
+            reference["queries"].copy(),
+            reference["passages"].copy(),
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, required=True)
@@ -58,9 +77,11 @@ def main() -> None:
     parser.add_argument("--samples", type=int, default=10000)
     parser.add_argument("--seed", type=int, default=17)
     args = parser.parse_args()
-    with np.load(args.candidate) as candidate, np.load(args.reference) as reference:
-        candidate_scores = reciprocal_ranks(candidate["queries"], candidate["passages"])
-        reference_scores = reciprocal_ranks(reference["queries"], reference["passages"])
+    candidate_queries, candidate_passages, reference_queries, reference_passages = (
+        load_paired_embeddings(args.candidate, args.reference)
+    )
+    candidate_scores = reciprocal_ranks(candidate_queries, candidate_passages)
+    reference_scores = reciprocal_ranks(reference_queries, reference_passages)
     result = paired_bootstrap(
         candidate_scores,
         reference_scores,

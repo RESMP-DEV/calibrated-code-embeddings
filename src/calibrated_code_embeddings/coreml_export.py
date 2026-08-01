@@ -11,6 +11,16 @@ from pathlib import Path
 import numpy as np
 
 
+def torchscript_layer_index(module_path: list[str]) -> int | None:
+    if not module_path or module_path[0] != "backbone":
+        return None
+    candidates = module_path[1:3]
+    for candidate in candidates:
+        if candidate.isdigit():
+            return int(candidate)
+    return None
+
+
 def _read_calibration(path: Path, limit: int) -> list[dict[str, object]]:
     rows: list[dict[str, object]] = []
     with path.open() as handle:
@@ -101,7 +111,13 @@ def export_shape(
         return (attention_mask == 0).to(input_embeds.dtype)[:, None, None, :] * -1e4
 
     def coreml_rotate_half(value):
-        head_dim = int(backbone.config.hidden_size // backbone.config.num_attention_heads)
+        head_dim = int(
+            getattr(
+                backbone.config,
+                "head_dim",
+                backbone.config.hidden_size // backbone.config.num_attention_heads,
+            )
+        )
         midpoint = head_dim // 2
         return torch.cat((-value[..., midpoint:], value[..., :midpoint]), dim=-1)
 
@@ -141,11 +157,7 @@ def export_shape(
                 if source.name == "TORCHSCRIPT_MODULE_NAME":
                     module_path = names
                     break
-            is_late_backbone = (
-                len(module_path) >= 2
-                and module_path[0] == "backbone"
-                and module_path[1] in {"11", "12", "13"}
-            )
+            is_late_backbone = torchscript_layer_index(module_path) in {11, 12, 13}
             return not is_late_backbone
 
         compute_precision = ct.transform.FP16ComputePrecision(
@@ -242,40 +254,44 @@ def export_shape(
 
     optimize_utils.quantize_weight_by_dtype = stable_quantize
     optimize_utils.quantize_weight = stable_legacy_quantize
-    activation_quantizer = coreml.OptimizationConfig(
-        op_type_configs={
-            "conv": coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8"),
-            "linear": coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8"),
-        }
-    )
-    weight_quantizer = coreml.OptimizationConfig(
-        global_config=coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8")
-    )
-    started = time.perf_counter()
-    activation_quantized = coreml.linear_quantize_activations(
-        float_model,
-        activation_quantizer,
-        calibration_data,
-        calibration_op_group_size=100,
-    )
-    activation_path = output_path.with_name(output_path.stem + "-a8.mlpackage")
-    activation_quantized.save(activation_path)
-    activation_graph = ct.models.MLModel(
-        activation_quantized.get_spec(),
-        weights_dir=activation_quantized.weights_dir,
-        skip_model_load=True,
-    )
-    w8a8_model = coreml.linear_quantize_weights(activation_graph, weight_quantizer)
-    quantize_seconds = time.perf_counter() - started
+    try:
+        activation_quantizer = coreml.OptimizationConfig(
+            op_type_configs={
+                "conv": coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8"),
+                "linear": coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8"),
+            }
+        )
+        weight_quantizer = coreml.OptimizationConfig(
+            global_config=coreml.OpLinearQuantizerConfig(mode="linear_symmetric", dtype="int8")
+        )
+        started = time.perf_counter()
+        activation_quantized = coreml.linear_quantize_activations(
+            float_model,
+            activation_quantizer,
+            calibration_data,
+            calibration_op_group_size=100,
+        )
+        activation_path = output_path.with_name(output_path.stem + "-a8.mlpackage")
+        activation_quantized.save(activation_path)
+        activation_graph = ct.models.MLModel(
+            activation_quantized.get_spec(),
+            weights_dir=activation_quantized.weights_dir,
+            skip_model_load=True,
+        )
+        w8a8_model = coreml.linear_quantize_weights(activation_graph, weight_quantizer)
+        quantize_seconds = time.perf_counter() - started
+    finally:
+        optimize_utils.quantize_weight_by_dtype = original_quantize
+        optimize_utils.quantize_weight = original_legacy_quantize
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     w8a8_model.save(output_path)
     cpu_model = ct.models.MLModel(str(output_path), compute_units=ct.ComputeUnit.CPU_ONLY)
     prediction = cpu_model.predict(sample)["embedding"]
-    cosine = float(
-        np.sum(reference * prediction)
-        / (np.linalg.norm(reference) * np.linalg.norm(prediction))
-    )
+    prediction_norm = float(np.linalg.norm(prediction))
+    cosine = None
+    if reference_norm > 0 and prediction_norm > 0:
+        cosine = float(np.sum(reference * prediction) / (reference_norm * prediction_norm))
     report = {
         "model": str(model_path),
         "artifact": str(output_path),
@@ -291,6 +307,8 @@ def export_shape(
         "convert_seconds": convert_seconds,
         "quantize_seconds": quantize_seconds,
         "trace_vs_w8a8_cosine": cosine,
+        "trace_embedding_norm": reference_norm,
+        "w8a8_embedding_norm": prediction_norm,
         "artifact_bytes": sum(
             path.stat().st_size for path in output_path.rglob("*") if path.is_file()
         ),

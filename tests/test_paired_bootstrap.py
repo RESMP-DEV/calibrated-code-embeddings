@@ -1,6 +1,11 @@
 import numpy as np
+import pytest
 
-from calibrated_code_embeddings.paired_bootstrap import paired_bootstrap, reciprocal_ranks
+from calibrated_code_embeddings.paired_bootstrap import (
+    load_paired_embeddings,
+    paired_bootstrap,
+    reciprocal_ranks,
+)
 
 
 def test_reciprocal_ranks_and_paired_bootstrap_detect_improvement() -> None:
@@ -17,3 +22,19 @@ def test_reciprocal_ranks_and_paired_bootstrap_detect_improvement() -> None:
     assert result["candidate_mrr"] == 1.0
     assert result["candidate_mrr"] > result["reference_mrr"]
     assert result["difference_ci_95_lower"] >= 0.0
+
+
+def test_load_paired_embeddings_rejects_reordered_rows(tmp_path) -> None:
+    embeddings = np.eye(2, dtype=np.float32)
+    common = {
+        "queries": embeddings,
+        "passages": embeddings,
+        "corpus_sha256": np.asarray("abc"),
+    }
+    candidate = tmp_path / "candidate.npz"
+    reference = tmp_path / "reference.npz"
+    np.savez(candidate, **common, row_ids=np.asarray(["a", "b"]))
+    np.savez(reference, **common, row_ids=np.asarray(["b", "a"]))
+
+    with pytest.raises(ValueError, match="row order"):
+        load_paired_embeddings(candidate, reference)

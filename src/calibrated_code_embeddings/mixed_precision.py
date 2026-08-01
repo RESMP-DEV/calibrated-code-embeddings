@@ -76,10 +76,11 @@ def build_mixed_precision(
         }
         (temporary / "mixed_precision_report.json").write_text(json.dumps(report, indent=2) + "\n")
         modification_path = temporary / "MODIFICATIONS.md"
+        mode = str(config.get("quantization", {}).get("mode", "mxfp4")).upper()
         modification_path.write_text(
             modification_path.read_text()
             + f"\nTo limit retrieval drift, encoder layers {kept_layers} retain BF16 linear "
-            "weights; all other eligible linear layers remain calibrated MXFP4.\n"
+            f"weights; all other eligible linear layers remain calibrated {mode}.\n"
         )
         os.replace(temporary, output)
     except BaseException:
