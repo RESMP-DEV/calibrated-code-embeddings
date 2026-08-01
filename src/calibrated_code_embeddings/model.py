@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -162,6 +163,14 @@ class Lfm2CodeMLX:
                 class_predicate=quantize_layer,
             )
         self.model.load_weights(list(weights.items()), strict=True)
+        self.megakernel_layers = 0
+        megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
+        if megakernel_mode in {"1", "fused", "full"}:
+            from .metal_megakernel import install_lfm2_mxfp4_megakernels
+
+            self.megakernel_layers = install_lfm2_mxfp4_megakernels(
+                self.model, full=megakernel_mode == "full"
+            )
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
         self.model.eval()
         mx.eval(self.model.parameters())

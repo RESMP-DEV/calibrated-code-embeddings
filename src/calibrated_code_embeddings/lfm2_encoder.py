@@ -65,7 +65,10 @@ def build_lfm2_encoder(config: dict[str, Any]):
             else:
                 update = self.conv(normalized, mask=token_mask)
             hidden = values + update
-            return hidden + self.feed_forward(self.ffn_norm(hidden))
+            normalized = self.ffn_norm(hidden)
+            if hasattr(self.feed_forward, "with_residual"):
+                return self.feed_forward.with_residual(normalized, hidden)
+            return hidden + self.feed_forward(normalized)
 
     class Lfm2EncoderBody(nn.Module):
         def __init__(self):

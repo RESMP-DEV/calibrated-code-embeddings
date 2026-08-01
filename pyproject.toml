@@ -57,6 +57,7 @@ code-embedding-parity = "calibrated_code_embeddings.parity:main"
 code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
 code-embedding-dynamic-dwq = "calibrated_code_embeddings.dynamic_dwq:main"
 code-embedding-dynamic-mx-export = "calibrated_code_embeddings.dynamic_mx_export:main"
+code-embedding-megakernel-benchmark = "calibrated_code_embeddings.megakernel_benchmark:main"
 code-embedding-serve = "calibrated_code_embeddings.server:main"
 
 [tool.hatch.build.targets.wheel]
