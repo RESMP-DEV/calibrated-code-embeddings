@@ -542,6 +542,39 @@ extension and `libmlx.dylib`; shader/runtime coherency is part of every future
 acceptance record. Full sustained measurements and rejected variants are in
 `benchmarks/metal-tiles/mlx-0.32.0-sustained-qmm-metal-probes-m4.json`.
 
+### Metal 4 packed tensor operations
+
+The macOS 26.6 / Xcode 26.6 toolchain exposes Metal Performance Primitives
+`matmul2d` operations for `half x int4b_format` and `int8_t x int4b_format`.
+This was probed end to end rather than inferred from the headers. A Metal 4
+kernel compiled with the required sub-byte `K` multiple of 32, its pipeline was
+created on the Apple M4 Max with a 32-wide execution width and zero static
+threadgroup memory, and an all-ones `half x INT4` multiplication produced the
+exact expected result. The host uses `MTL4ArgumentTable`, `gpuResourceID`, and a
+residency set, following the actual tensor binding contract.
+
+The live device reports Apple families 7, 8, and 9 plus Metal 4, but not Apple
+family 10. A subprocess-isolated API probe attempted raw `MTLTensorDataType`
+values 139 through 180. Only signed INT4 (143) and unsigned INT4 (144) were
+accepted. Every undeclared adjacent value was rejected by tensor validation, so
+there is no hidden E2M1 or UE8M0 tensor resource in this installed runtime.
+
+Native packed tensors remove the software decoder but do not produce an M4
+throughput win. Eleven matched tile/scope combinations were tested at
+`M=384,K=1024,N=2560`. The best packed ratio was 1.0029x FP16 at `64x64` with
+two SIMD groups in that sweep; the `64x32` two-group policy gave the best FP16
+absolute time and placed packed INT4 0.77% behind. Across full FFN geometries
+and `M=128` through 6144, `half x INT4` ranged from 1.0014x to 1.0379x FP16.
+
+`INT8 x INT4 -> INT32` was also rejected. At the `64x32` two-group tile it was
+3.4-3.7% slower than FP16 at 384 rows and 3.9-4.1% slower at 6144 rows, before
+including activation quantization or output dequantization. The M4 MPP
+sub-byte branch is therefore closed unless a future OS/compiler exposes a
+different block-scaled primitive or changes the generated implementation.
+Reproducible sources live in `experiments/metal4-mpp/`; the complete contract,
+tile, shape, repeatability, version, and hash receipt is
+`benchmarks/metal-tiles/metal4-mpp-packed-tensor-m4.json`.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is

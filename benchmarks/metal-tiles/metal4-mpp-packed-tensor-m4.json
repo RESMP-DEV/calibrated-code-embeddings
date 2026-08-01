@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "date": "2026-08-01",
+  "device": "Apple M4 Max",
+  "gpu_families": {
+    "apple7": true,
+    "apple8": true,
+    "apple9": true,
+    "apple10": false,
+    "metal4": true
+  },
+  "platform": {
+    "macos": "26.6 (25G70)",
+    "xcode": "26.6 (17F113)",
+    "metal_compiler": "32023.883"
+  },
+  "source_sha256": {
+    "mpp_projection_bench.metal": "c0b669e4b8b46562b722be614bd352dc7894a9589f302a9289037cfcbb0e3176",
+    "mpp_projection_bench.m": "959a0163db4d8d1375794dfd619cedadd0a3445c6b5fa2d24da9bdb865a1dab4",
+    "tile_64x32_sg2_metallib": "ab890edf8817485d64eb72441e519e75fb0f90d679526386ebf508f2e9447954"
+  },
+  "contract_probes": {
+    "metal4_compile": "passed",
+    "m4_pipeline_creation": "passed",
+    "thread_execution_width": 32,
+    "static_threadgroup_memory_bytes": 0,
+    "subbyte_k_multiple": 32,
+    "exact_all_ones_execution": "passed",
+    "raw_tensor_type_range": [139, 180],
+    "accepted_raw_tensor_types": {
+      "143": "MTLTensorDataTypeInt4",
+      "144": "MTLTensorDataTypeUInt4"
+    },
+    "undeclared_raw_tensor_types": "rejected by live MTLTensor validation"
+  },
+  "tile_sweep_m384_k1024_n2560": [
+    {"tile_m": 32, "tile_n": 32, "simdgroups": 1, "fp16_ms": 0.148617, "half_int4_ms": 0.150704, "ratio": 1.014046},
+    {"tile_m": 32, "tile_n": 32, "simdgroups": 2, "fp16_ms": 0.149938, "half_int4_ms": 0.153413, "ratio": 1.023176},
+    {"tile_m": 32, "tile_n": 64, "simdgroups": 2, "fp16_ms": 0.148308, "half_int4_ms": 0.150925, "ratio": 1.017643},
+    {"tile_m": 32, "tile_n": 64, "simdgroups": 4, "fp16_ms": 0.148233, "half_int4_ms": 0.153408, "ratio": 1.034911},
+    {"tile_m": 64, "tile_n": 32, "simdgroups": 2, "fp16_ms": 0.146721, "half_int4_ms": 0.147854, "ratio": 1.007724},
+    {"tile_m": 64, "tile_n": 32, "simdgroups": 4, "fp16_ms": 0.148813, "half_int4_ms": 0.152100, "ratio": 1.022092},
+    {"tile_m": 64, "tile_n": 64, "simdgroups": 2, "fp16_ms": 0.150217, "half_int4_ms": 0.150654, "ratio": 1.002912},
+    {"tile_m": 64, "tile_n": 64, "simdgroups": 4, "fp16_ms": 0.149608, "half_int4_ms": 0.151079, "ratio": 1.009831},
+    {"tile_m": 128, "tile_n": 32, "simdgroups": 4, "fp16_ms": 0.146833, "half_int4_ms": 0.148525, "ratio": 1.011521},
+    {"tile_m": 128, "tile_n": 64, "simdgroups": 4, "fp16_ms": 0.150442, "half_int4_ms": 0.151433, "ratio": 1.006592},
+    {"tile_m": 128, "tile_n": 64, "simdgroups": 8, "fp16_ms": 0.149008, "half_int4_ms": 0.151929, "ratio": 1.019602}
+  ],
+  "default_tile_projection_sweep": [
+    {"m": 128, "k": 1024, "n": 2560, "fp16_ms": 0.059037, "half_int4_ms": 0.061275, "ratio": 1.037900},
+    {"m": 384, "k": 1024, "n": 2560, "fp16_ms": 0.149712, "half_int4_ms": 0.149925, "ratio": 1.001419},
+    {"m": 1024, "k": 1024, "n": 2560, "fp16_ms": 0.404931, "half_int4_ms": 0.411111, "ratio": 1.015263},
+    {"m": 3072, "k": 1024, "n": 2560, "fp16_ms": 1.100569, "half_int4_ms": 1.115111, "ratio": 1.013213},
+    {"m": 6144, "k": 1024, "n": 2560, "fp16_ms": 2.138639, "half_int4_ms": 2.166417, "ratio": 1.012989},
+    {"m": 384, "k": 2560, "n": 1024, "fp16_ms": 0.154967, "half_int4_ms": 0.157296, "ratio": 1.015030},
+    {"m": 6144, "k": 2560, "n": 1024, "fp16_ms": 2.159125, "half_int4_ms": 2.189139, "ratio": 1.013901}
+  ],
+  "repeatability_tile_64x32_sg2": {
+    "m384_k1024_n2560": [
+      {"fp16_ms": 0.148413, "half_int4_ratio": 1.010612, "int8_int4_ratio": 1.034251},
+      {"fp16_ms": 0.148642, "half_int4_ratio": 1.009419, "int8_int4_ratio": 1.036946},
+      {"fp16_ms": 0.149058, "half_int4_ratio": 1.010091, "int8_int4_ratio": 1.036535}
+    ],
+    "m6144_k1024_n2560": [
+      {"fp16_ms": 2.144931, "half_int4_ratio": 1.010904, "int8_int4_ratio": 1.039039},
+      {"fp16_ms": 2.142125, "half_int4_ratio": 1.011301, "int8_int4_ratio": 1.040672}
+    ]
+  },
+  "decision": {
+    "half_int4_mpp": "rejected for M4 performance",
+    "int8_int4_mpp": "rejected for M4 performance before quantize/dequantize overhead",
+    "reason": "No tested packed tensor schedule beat the matched FP16 tensor operation."
+  }
+}
