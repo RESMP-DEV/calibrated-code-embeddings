@@ -31,8 +31,10 @@ blanket speedup is claimed.
 
 Calibration beats RTN on every listed slice. It nearly matches BF16 on Python and beats BF16
 on this TypeScript slice, including Recall@1 (0.54545 vs 0.50000) and Recall@10 (0.90909 vs
-0.86364). The TypeScript sample is small, so this is a hypothesis worth validating on a
-larger external corpus—not a general TypeScript superiority claim.
+0.86364). In a paired comparison against BF16, calibrated MXFP4 improved four queries,
+regressed two, and tied sixteen. A paired bootstrap 95% interval for the MRR delta was
+`[-0.00576, +0.06939]`, with 76.0% of draws above zero. The sample is too small for a
+conclusive claim, so this remains a hypothesis to validate on a larger external corpus.
 
 ## Reproducibility receipts
 
@@ -46,5 +48,4 @@ larger external corpus—not a general TypeScript superiority claim.
 - Aggregate activation-weighted improvement versus RTN: 42.47%
 
 Machine-readable benchmark receipts live under the ignored local `artifacts/benchmarks/`
-directory. Publishing should include those receipts alongside the model card.
-
+directory and are published under `benchmarks/` in the Hugging Face model repository.

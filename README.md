@@ -12,6 +12,10 @@ uv run jina-code-corpus build \
   --output data/contrib-v1
 ```
 
+The calibrated weights, model card, source, and machine-readable benchmark receipts are
+published at
+[`RESMP-DEV/jina-code-embeddings-1.5b-mxfp4-block-gptq`](https://huggingface.co/RESMP-DEV/jina-code-embeddings-1.5b-mxfp4-block-gptq).
+
 The builder scans only source-like files, ignores build/vendor/cache trees, normalizes and
 chunks code, balances samples by repository and language, removes exact duplicates, finds
 near duplicates using token N-grams, and assigns whole duplicate clusters to deterministic
