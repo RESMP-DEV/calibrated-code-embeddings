@@ -150,15 +150,15 @@ class Lfm2CodeMLX:
         truncate: int = 8192,
     ) -> EmbeddingBatch:
         mx = self.mx
-        vectors = []
+        vectors: list[list[float] | None] = [None] * len(texts)
         token_count = 0
         batch_size = 16
-        for start in range(0, len(texts), batch_size):
-            prepared = [
-                self._prepare(text, input_type) for text in texts[start : start + batch_size]
-            ]
+        prepared = [self._prepare(text, input_type) for text in texts]
+        order = sorted(range(len(prepared)), key=lambda index: len(prepared[index]))
+        for start in range(0, len(order), batch_size):
+            indices = order[start : start + batch_size]
             encoded = self.tokenizer(
-                prepared,
+                [prepared[index] for index in indices],
                 padding=True,
                 truncation=True,
                 max_length=truncate,
@@ -171,9 +171,15 @@ class Lfm2CodeMLX:
             pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(mx.sum(float_mask, axis=1), 1)
             pooled = pooled / mx.maximum(mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
             mx.eval(pooled)
-            vectors.extend(pooled.tolist())
+            for index, vector in zip(indices, pooled.tolist(), strict=True):
+                vectors[index] = vector
             token_count += int(mx.sum(mask).item())
-        return EmbeddingBatch(vectors=vectors, token_count=token_count)
+        if any(vector is None for vector in vectors):
+            raise RuntimeError("embedding batch was not fully populated")
+        return EmbeddingBatch(
+            vectors=[vector for vector in vectors if vector is not None],
+            token_count=token_count,
+        )
 
 
 def load_mlx_embedding_model(model_path: str | Path):
