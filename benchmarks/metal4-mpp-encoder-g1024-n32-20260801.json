@@ -19,7 +19,9 @@
   "runtime": {
     "confirmation_libmlx_dylib_sha256": "4f76ca8e5b7c64e54aa8001e1d870cfe91a2f3d55cb2afde26cc889aeeb78ef4",
     "final_default_libmlx_dylib_sha256": "1f4f2cc0b78f72e0874d5f5a39fe6e17e7bdd492e650f3d898feff02d8a1e1cf",
-    "mlx_metallib_sha256": "f20f234937c76e4fe5f6533cfd25ff9872c3edd55d533cb391a32ce06d3d064e",
+    "lab_controls_libmlx_dylib_sha256": "cfefc9f56fe5cd10bfd0ce50274d55f2cd6d172dc967b7919d3a6bf99fcb23f7",
+    "lab_controls_mlx_metallib_sha256": "6f08204caef1c5f0a0e6d2b825594aebd5c1ac91f19397957e109895d9cb6c71",
+    "confirmation_mlx_metallib_sha256": "f20f234937c76e4fe5f6533cfd25ff9872c3edd55d533cb391a32ce06d3d064e",
     "operator_mode": "bf16",
     "combined_gate_up": true,
     "down_projection": "bf16",
@@ -60,6 +62,26 @@
       "mean_absolute_error": 0.012279418297111988
     }
   },
+  "gate_simdgroup_confirmation_60x20": {
+    "sg4": {
+      "isolated_body_median_paired_ratio": 0.9709681501182095,
+      "isolated_body_bootstrap_95ci": [0.9673038823491739, 0.9728875006998887],
+      "whole_encoder_median_paired_ratio": 0.9742667782466494,
+      "whole_encoder_bootstrap_95ci": [0.9697166582395083, 0.9768648155322318]
+    },
+    "sg2": {
+      "isolated_body_median_paired_ratio": 0.9831167054804612,
+      "isolated_body_bootstrap_95ci": [0.9804871451501774, 0.9854612290734182],
+      "whole_encoder_median_paired_ratio": 0.9872488069369646,
+      "whole_encoder_bootstrap_95ci": [0.9839656011472245, 0.9900755931481973]
+    },
+    "same_process_sg4_over_sg2_80x20": {
+      "median_paired_ratio": 0.9866968006026346,
+      "paired_ratio_bootstrap_95ci": [0.9843672320965502, 0.9892680704597271],
+      "exact_output_match": true
+    },
+    "retained": "sg4"
+  },
   "final_default_validation_10x20": {
     "environment_override": false,
     "perchannel_gate_tile_n": 32,
@@ -80,6 +102,18 @@
       "exact_match_to_dense": true,
       "maximum_absolute_error": 0.0
     }
+  },
+  "benchmark_admission_control": {
+    "maximum_dense_control_median_ms": 8.0,
+    "invalid_projection_sweep_dense_range_ms": [16.09948125, 22.32306455],
+    "invalid_projection_sweep_status": "rejected_concurrent_rust_build_and_lm_studio_metal_load"
+  },
+  "provisional_fused_convolution": {
+    "default_enabled": false,
+    "complete_encoder_exact_match_to_split": true,
+    "same_process_median_ratio_fused_over_split": 0.9764616377894201,
+    "paired_ratio_bootstrap_95ci": [0.9545817935260972, 1.0317044742267045],
+    "status": "not_retained_ci_crosses_parity_under_contention"
   },
   "cuda_calibration_contract": {
     "toolkit": "12.6",

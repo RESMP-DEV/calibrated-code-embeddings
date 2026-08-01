@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
+import time
 from pathlib import Path
 
 import mlx.core as mx
@@ -14,11 +16,29 @@ from calibrated_code_embeddings.metal4_mpp import install_metal4_int4_encoder
 from calibrated_code_embeddings.model import Lfm2CodeMLX
 
 
+def preflight_median_ms(function, *, rounds: int = 3, inner: int = 5) -> float:
+    for _ in range(3):
+        mx.eval(function())
+    samples = []
+    for _ in range(rounds):
+        started = time.perf_counter_ns()
+        for _ in range(inner):
+            mx.eval(function())
+        samples.append((time.perf_counter_ns() - started) / inner / 1e6)
+    return statistics.median(samples)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("artifact", type=Path)
     parser.add_argument("--rounds", type=int, default=30)
     parser.add_argument("--inner", type=int, default=20)
+    parser.add_argument(
+        "--max-dense-ms",
+        type=float,
+        default=8.0,
+        help="fail closed when either BF16 control median exceeds this value",
+    )
     parser.add_argument(
         "--operator-mode", choices=("bf16", "int4-per-channel"), default="bf16"
     )
@@ -67,25 +87,64 @@ def main() -> None:
         encoder.model.embedding_norm = final_norm
         return encoder.model(input_ids, attention_mask=mask)
 
+    preflight = {
+        "isolated_body_dense_median_ms": preflight_median_ms(dense_body),
+        "whole_encoder_dense_median_ms": preflight_median_ms(
+            lambda: whole(dense_layers, dense_final_norm)
+        ),
+    }
+    if any(value > args.max_dense_ms for value in preflight.values()):
+        print(
+            json.dumps(
+                {
+                    "artifact": str(args.artifact),
+                    "status": "rejected_control_envelope",
+                    "max_dense_ms": args.max_dense_ms,
+                    "preflight": preflight,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        raise SystemExit(2)
+
+    isolated_body = paired_benchmark(dense_body, native_body, args.rounds, args.inner)
+    whole_encoder = paired_benchmark(
+        lambda: whole(dense_layers, dense_final_norm),
+        lambda: whole(native_layers, native_final_norm),
+        args.rounds,
+        args.inner,
+    )
+    control_valid = all(
+        float(result["dense_median_ms"]) <= args.max_dense_ms
+        for result in (isolated_body, whole_encoder)
+    )
     report = {
         "artifact": str(args.artifact),
         "shape": [1, 64, 1024],
         "layers": list(range(16)),
         "rounds": args.rounds,
         "inner": args.inner,
+        "max_dense_ms": args.max_dense_ms,
+        "control_envelope_valid": control_valid,
+        "preflight": preflight,
         "operator_mode": args.operator_mode,
         "perchannel_gate_tile_n": int(os.environ.get("MLX_METAL4_GATE_TILE", "32")),
-        "isolated_body": paired_benchmark(
-            dense_body, native_body, args.rounds, args.inner
+        "perchannel_gate_simdgroups": int(
+            os.environ.get("MLX_METAL4_GATE_SIMDGROUPS", "4")
         ),
-        "whole_encoder": paired_benchmark(
-            lambda: whole(dense_layers, dense_final_norm),
-            lambda: whole(native_layers, native_final_norm),
-            args.rounds,
-            args.inner,
+        "down_variant": os.environ.get("MLX_METAL4_DOWN_VARIANT", "n16_sg8"),
+        "conv_projection_variant": os.environ.get(
+            "MLX_METAL4_CONV_PROJECTION_VARIANT", "n64_sg4"
         ),
+        "fuse_conv_prepare": os.environ.get("MLX_METAL4_FUSE_CONV_PREPARE", "0")
+        == "1",
+        "isolated_body": isolated_body,
+        "whole_encoder": whole_encoder,
     }
     print(json.dumps(report, indent=2, sort_keys=True))
+    if not control_valid:
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

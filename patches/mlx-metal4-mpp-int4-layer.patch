@@ -55,10 +55,10 @@ index edc169e..55d7a97 100644
      steel/defines.h
 diff --git a/mlx/backend/metal/kernels/metal4_mpp_int4.metal b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
 new file mode 100644
-index 0000000..c45e93b
+index 0000000..937f480
 --- /dev/null
 +++ b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
-@@ -0,0 +1,620 @@
+@@ -0,0 +1,829 @@
 +#include <metal_stdlib>
 +#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 +
@@ -296,6 +296,64 @@ index 0000000..c45e93b
 +  result.store(c);
 +}
 +
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg2(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<2>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
 +kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n128(
 +    uint2 tgid [[threadgroup_position_in_grid]],
 +    tensor<device bfloat, dextents<int32_t, 2>> A,
@@ -409,6 +467,66 @@ index 0000000..c45e93b
 +  result.store(output);
 +}
 +
++kernel void metal4_mpp_bfloat_down_residual_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_n32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
 +kernel void metal4_mpp_bfloat_int4_group128_down_residual(
 +    uint2 tgid [[threadgroup_position_in_grid]],
 +    tensor<device bfloat, dextents<int32_t, 2>> A,
@@ -494,6 +612,63 @@ index 0000000..c45e93b
 +    tensor<device bfloat, dextents<int32_t, 2>> C) {
 +  constexpr int tileM = 64;
 +  constexpr int tileN = 64;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x32_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x128_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 128;
 +  constexpr auto descriptor =
 +      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
 +  matmul2d<descriptor, execution_simdgroups<4>> op;
@@ -673,6 +848,40 @@ index 0000000..c45e93b
 +  }
 +}
 +
++// Fuse operand preparation into the depthwise convolution. Casting the gated
++// source to bfloat before accumulation preserves the retired two-dispatch
++// path's intermediate rounding without writing the 3072-wide projection.
++kernel void metal4_bfloat_fused_depthwise_conv3_64(
++    device const bfloat* projection [[buffer(0)]],
++    device const bfloat* weights [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    device const uchar* token_mask [[buffer(3)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int sequenceBase = (int(row) / 64) * 64;
++  int localRow = int(row) % 64;
++  int outputBase = int(row) * 1024;
++  int currentBase = int(row) * 3072;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float convolved = 0.0f;
++    for (int tap = 0; tap < 3; ++tap) {
++      int sourceRow = localRow + tap - 1;
++      if (sourceRow >= 0 && sourceRow < 64) {
++        int absoluteRow = sequenceBase + sourceRow;
++        int sourceBase = absoluteRow * 3072;
++        float gate = float(projection[sourceBase + column]);
++        float projected = float(projection[sourceBase + 2048 + column]);
++        bfloat gated = token_mask[absoluteRow]
++            ? bfloat(gate * projected)
++            : bfloat(0.0f);
++        convolved += float(gated) * float(weights[column * 3 + tap]);
++      }
++    }
++    output[outputBase + column] =
++        bfloat(float(projection[currentBase + 1024 + column]) * convolved);
++  }
++}
++
 +kernel void metal4_bfloat_copy_65536(
 +    device const bfloat* input [[buffer(0)]],
 +    device bfloat* output [[buffer(1)]],
@@ -681,10 +890,10 @@ index 0000000..c45e93b
 +}
 diff --git a/mlx/backend/metal/metal4_mpp.cpp b/mlx/backend/metal/metal4_mpp.cpp
 new file mode 100644
-index 0000000..e29198d
+index 0000000..14a5286
 --- /dev/null
 +++ b/mlx/backend/metal/metal4_mpp.cpp
-@@ -0,0 +1,1557 @@
+@@ -0,0 +1,1658 @@
 +// Copyright © 2026 Apple Inc.
 +
 +#include <array>
@@ -1029,7 +1238,7 @@ index 0000000..e29198d
 +      }
 +      return result;
 +    };
-+    constexpr std::array<int, 9> counts{3, 4, 3, 3, 4, 5, 6, 2, 5};
++    constexpr std::array<int, 9> counts{3, 4, 3, 4, 4, 5, 6, 2, 5};
 +    for (auto& layer : binding->arguments) {
 +      for (int stage = 0; stage < 9; ++stage) {
 +        layer[stage] = table(counts[stage]);
@@ -1930,6 +2139,7 @@ index 0000000..e29198d
 +      arguments[3]->setAddress(workspace_address(1), 0);
 +      arguments[3]->setAddress(address(inputs[base + auxiliary_1]), 1);
 +      arguments[3]->setAddress(workspace_address(2), 2);
++      arguments[3]->setAddress(address(inputs[1]), 3);
 +    } else {
 +      arguments[2]->setAddress(workspace_address(1), 0);
 +      arguments[2]->setAddress(address(inputs[base + auxiliary_1]), 1);
@@ -1993,16 +2203,28 @@ index 0000000..e29198d
 +  auto matmul_pipeline = device.get_kernel("metal4_mpp_bfloat_matmul_64x16");
 +  auto matmul_wide_pipeline =
 +      device.get_kernel("metal4_mpp_bfloat_matmul_64x64");
++  auto matmul_n32_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x32_sg4");
++  auto matmul_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x32_sg8");
++  auto matmul_n128_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x128_sg4");
 +  auto int4_matmul_pipeline =
 +      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul");
 +  auto int4_matmul_n32_pipeline =
 +      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32");
++  auto int4_matmul_n32_sg2_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg2");
++  auto int4_matmul_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg8");
 +  auto int4_matmul_n128_pipeline =
 +      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n128");
 +  auto qk_pipeline = device.get_kernel("metal4_bfloat_qk_norm_rope_64");
 +  auto attention_pipeline = device.get_kernel("metal4_bfloat_gqa_64");
 +  auto conv_prepare_pipeline = device.get_kernel("metal4_bfloat_conv_prepare_64");
 +  auto conv_pipeline = device.get_kernel("metal4_bfloat_depthwise_conv3_64");
++  auto fused_conv_pipeline =
++      device.get_kernel("metal4_bfloat_fused_depthwise_conv3_64");
 +  auto residual_norm_pipeline =
 +      device.get_kernel("metal4_bfloat_residual_rmsnorm_1024");
 +  auto gate_pipeline =
@@ -2014,8 +2236,13 @@ index 0000000..e29198d
 +  auto swiglu_pipeline =
 +      device.get_kernel("metal4_bfloat_interleaved_swiglu_4608");
 +  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto down_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_sg4");
++  auto down_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n32_sg8");
 +
 +  int perchannel_gate_tile = 32;
++  int perchannel_gate_simdgroups = 4;
 +  auto perchannel_gate_pipeline = int4_matmul_n32_pipeline;
 +  if (const char* requested_tile = std::getenv("MLX_METAL4_GATE_TILE")) {
 +    if (std::strcmp(requested_tile, "64") == 0) {
@@ -2028,6 +2255,70 @@ index 0000000..e29198d
 +      }
 +      perchannel_gate_tile = 128;
 +      perchannel_gate_pipeline = int4_matmul_n128_pipeline;
++    }
++  }
++  if (const char* requested_simdgroups =
++          std::getenv("MLX_METAL4_GATE_SIMDGROUPS")) {
++    if (perchannel_gate_tile != 32) {
++      throw std::runtime_error(
++          "MLX_METAL4_GATE_SIMDGROUPS is supported only with gate tile 32");
++    }
++    if (std::strcmp(requested_simdgroups, "2") == 0) {
++      perchannel_gate_simdgroups = 2;
++      perchannel_gate_pipeline = int4_matmul_n32_sg2_pipeline;
++    } else if (std::strcmp(requested_simdgroups, "8") == 0) {
++      perchannel_gate_simdgroups = 8;
++      perchannel_gate_pipeline = int4_matmul_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_simdgroups, "4") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_GATE_SIMDGROUPS must be one of 2, 4, or 8");
++    }
++  }
++
++  int down_tile = 16;
++  int down_simdgroups = 8;
++  if (const char* requested_down = std::getenv("MLX_METAL4_DOWN_VARIANT")) {
++    if (std::strcmp(requested_down, "n16_sg4") == 0) {
++      down_simdgroups = 4;
++      down_pipeline = down_sg4_pipeline;
++    } else if (std::strcmp(requested_down, "n32_sg8") == 0) {
++      down_tile = 32;
++      down_pipeline = down_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_down, "n16_sg8") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_DOWN_VARIANT must be n16_sg4, n16_sg8, or n32_sg8");
++    }
++  }
++
++  int conv_projection_tile = 64;
++  int conv_projection_simdgroups = 4;
++  auto conv_projection_pipeline = matmul_wide_pipeline;
++  if (const char* requested_projection =
++          std::getenv("MLX_METAL4_CONV_PROJECTION_VARIANT")) {
++    if (std::strcmp(requested_projection, "n32_sg4") == 0) {
++      conv_projection_tile = 32;
++      conv_projection_pipeline = matmul_n32_sg4_pipeline;
++    } else if (std::strcmp(requested_projection, "n32_sg8") == 0) {
++      conv_projection_tile = 32;
++      conv_projection_simdgroups = 8;
++      conv_projection_pipeline = matmul_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_projection, "n128_sg4") == 0) {
++      conv_projection_tile = 128;
++      conv_projection_pipeline = matmul_n128_sg4_pipeline;
++    } else if (std::strcmp(requested_projection, "n64_sg4") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_CONV_PROJECTION_VARIANT must be n32_sg4, n32_sg8, "
++          "n64_sg4, or n128_sg4");
++    }
++  }
++  bool fuse_conv_prepare = false;
++  if (const char* requested_fusion =
++          std::getenv("MLX_METAL4_FUSE_CONV_PREPARE")) {
++    if (std::strcmp(requested_fusion, "0") == 0) {
++      fuse_conv_prepare = false;
++    } else if (std::strcmp(requested_fusion, "1") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_FUSE_CONV_PREPARE must be 0 or 1");
 +    }
 +  }
 +
@@ -2077,34 +2368,48 @@ index 0000000..e29198d
 +    barrier();
 +    auto projection_pipeline = operator_int4
 +        ? int4_matmul_pipeline
-+        : (convolution ? matmul_wide_pipeline : matmul_pipeline);
++        : (convolution ? conv_projection_pipeline : matmul_pipeline);
 +    encoder->setComputePipelineState(projection_pipeline);
 +    encoder->setArgumentTable(arguments[1].get());
 +    int projection_width = convolution ? 3072 : 2048;
++    int projection_tile = operator_int4
++        ? 64
++        : (convolution ? conv_projection_tile : 16);
++    int projection_simdgroups = operator_int4
++        ? 4
++        : (convolution ? conv_projection_simdgroups : 8);
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(
-+            projection_width / ((operator_int4 || convolution) ? 64 : 16),
-+            1,
-+            1),
++        MTL::Size(projection_width / projection_tile, 1, 1),
 +        MTL::Size(
 +            projection_pipeline->threadExecutionWidth() *
-+                ((operator_int4 || convolution) ? 4 : 8),
++                projection_simdgroups,
 +            1,
 +            1));
 +    timestamp();
 +    barrier();
 +    if (convolution) {
-+      encoder->setComputePipelineState(conv_prepare_pipeline);
-+      encoder->setArgumentTable(arguments[2].get());
-+      encoder->dispatchThreadgroups(
-+          MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
-+      timestamp();
-+      barrier();
-+      encoder->setComputePipelineState(conv_pipeline);
-+      encoder->setArgumentTable(arguments[3].get());
-+      encoder->dispatchThreadgroups(
-+          MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
-+      timestamp();
++      if (fuse_conv_prepare) {
++        // Preserve the nine-stage profiler alignment: the zero-length slot is
++        // the retired prepare dispatch, followed by the fused convolution.
++        timestamp();
++        encoder->setComputePipelineState(fused_conv_pipeline);
++        encoder->setArgumentTable(arguments[3].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++      } else {
++        encoder->setComputePipelineState(conv_prepare_pipeline);
++        encoder->setArgumentTable(arguments[2].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++        barrier();
++        encoder->setComputePipelineState(conv_pipeline);
++        encoder->setArgumentTable(arguments[3].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++      }
 +    } else {
 +      encoder->setComputePipelineState(qk_pipeline);
 +      encoder->setArgumentTable(arguments[2].get());
@@ -2149,7 +2454,11 @@ index 0000000..e29198d
 +      encoder->setArgumentTable(arguments[6].get());
 +      encoder->dispatchThreadgroups(
 +          MTL::Size(9216 / selected_gate_tile, 1, 1),
-+          MTL::Size(selected_gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++          MTL::Size(
++              selected_gate_pipeline->threadExecutionWidth() *
++                  (gate_scale_groups == 1 ? perchannel_gate_simdgroups : 4),
++              1,
++              1));
 +      timestamp();
 +      barrier();
 +      encoder->setComputePipelineState(swiglu_pipeline);
@@ -2170,8 +2479,9 @@ index 0000000..e29198d
 +    encoder->setComputePipelineState(down_pipeline);
 +    encoder->setArgumentTable(arguments[8].get());
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(1024 / 16, 1, 1),
-+        MTL::Size(down_pipeline->threadExecutionWidth() * 8, 1, 1));
++        MTL::Size(1024 / down_tile, 1, 1),
++        MTL::Size(
++            down_pipeline->threadExecutionWidth() * down_simdgroups, 1, 1));
 +    timestamp();
 +    if (layer != layer_count - 1) barrier();
 +  }

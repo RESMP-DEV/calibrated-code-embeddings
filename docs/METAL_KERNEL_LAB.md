@@ -809,6 +809,15 @@ encoder measured 5.60821 ms versus 5.67565 ms BF16, ratio 0.98750 with interval
 and mean absolute error 0.012279. The kernel-level speed claim therefore passes
 for the exact `B=1,L=64,H=1024` shape on M4 Max.
 
+A follow-up occupancy sweep kept the N32 tile and compared two, four, and eight
+SIMD groups while independently screening N16/SG4, N16/SG8, and N32/SG8 down
+projections. N16/SG8 remained the down winner. In clean `60 x 20` confirmation,
+gate SG4 measured 0.97427x whole BF16 with 95% interval 0.96972-0.97686; SG2
+measured 0.98725x with interval 0.98397-0.99008. A same-process `80 x 20` A/B
+measured SG4 at 0.98670x SG2 with interval 0.98437-0.98927 and bit-identical
+output. SG4 therefore remains the default; the other schedules are retained
+only as explicit lab controls.
+
 This is not an accepted model artifact. The full-model group-1024 symmetric RTN
 control scored only 0.280366 MRR on the frozen 4,096-pair test against 0.409146
 for BF16, a 31.48% relative loss, and is rejected. Retrieval acceptance requires
@@ -820,3 +829,22 @@ not be advertised as production quality until the held-out retrieval gate passes
 The machine-readable timing receipt is
 `benchmarks/metal4-mpp-encoder-g1024-n32-20260801.json`; the rejected RTN quality
 receipt is `benchmarks/metal-int4/350M-g1024-full-fakequant-4096.json`.
+
+### Benchmark admission control and convolution-fusion probe
+
+Relative timing is not sufficient when unrelated local work changes the two
+paths differently. During a later projection-tile sweep, another checkout's
+Rust test build and an active LM Studio Metal workload raised the BF16 body from
+the established 5.6 ms range to 16-22 ms. The resulting apparent 10-20% native
+advantages are rejected as contaminated. The full-encoder harness now performs
+a short BF16 preflight and exits with status 2 when either dense median exceeds
+8 ms; it repeats the same guard on the completed paired measurements.
+
+A structural convolution probe remains promising but provisional. The fused
+kernel reads the original 3,072-wide projection directly, reproduces the
+intermediate BF16 gate-product rounding in registers, and combines preparation
+with the centered width-three depthwise convolution. Across the complete encoder
+it is bit-exact to the two-dispatch path. Under active contention its randomized
+same-process median was 0.97646x the split path, but the 95% interval
+0.95458-1.03170 crossed parity. It must be rerun after the BF16 preflight returns
+below 8 ms before retention.
