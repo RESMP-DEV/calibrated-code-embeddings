@@ -890,10 +890,10 @@ index 0000000..937f480
 +}
 diff --git a/mlx/backend/metal/metal4_mpp.cpp b/mlx/backend/metal/metal4_mpp.cpp
 new file mode 100644
-index 0000000..14a5286
+index 0000000..c39ead7
 --- /dev/null
 +++ b/mlx/backend/metal/metal4_mpp.cpp
-@@ -0,0 +1,1658 @@
+@@ -0,0 +1,1662 @@
 +// Copyright © 2026 Apple Inc.
 +
 +#include <array>
@@ -1195,6 +1195,7 @@ index 0000000..14a5286
 +}
 +
 +struct Metal4Region3Binding {
++  int workspace_rows{0};
 +  std::vector<array> workspaces;
 +  // norm, wide-attention, wide-conv, local, update, combined, ffn-norm,
 +  // combined gate/up, legacy ffn-hidden, hidden-a, hidden-b, ffn-result.
@@ -1981,27 +1982,29 @@ index 0000000..14a5286
 +  submission->layer_count = layer_count;
 +  submission->stage_count = combined_ffn ? 9 : 8;
 +  auto& binding = *submission->binding;
++  int M = inputs[0].size() / 1024;
 +
-+  if (binding.workspaces.empty()) {
++  if (binding.workspace_rows != M) {
++    binding.workspaces.clear();
++    binding.workspace_tensors.clear();
 +    struct WorkspaceShape {
-+      int rows;
 +      int columns;
 +    };
 +    constexpr std::array<WorkspaceShape, 10> shapes{{
-+        {64, 1024}, // normalized operator input
-+        {64, 3072}, // QKV or convolution projection
-+        {64, 1024}, // attention result or depthwise-convolution result
-+        {64, 1024}, // output projection
-+        {64, 1024}, // combined residual
-+        {64, 1024}, // FFN normalized input
-+        {64, 9216}, // combined gate/up projection or legacy SwiGLU output
-+        {64, 1024}, // hidden ping-pong A
-+        {64, 1024}, // hidden ping-pong B
-+        {64, 4608}, // combined-projection SwiGLU result
++        {1024}, // normalized operator input
++        {3072}, // QKV or convolution projection
++        {1024}, // attention result or depthwise-convolution result
++        {1024}, // output projection
++        {1024}, // combined residual
++        {1024}, // FFN normalized input
++        {9216}, // combined gate/up projection or legacy SwiGLU output
++        {1024}, // hidden ping-pong A
++        {1024}, // hidden ping-pong B
++        {4608}, // combined-projection SwiGLU result
 +    }};
 +    binding.workspaces.reserve(shapes.size());
 +    for (const auto shape : shapes) {
-+      array workspace({shape.rows, shape.columns}, bfloat16, nullptr, {});
++      array workspace({M, shape.columns}, bfloat16, nullptr, {});
 +      workspace.set_data(allocator::malloc(workspace.nbytes()));
 +      binding.workspaces.push_back(std::move(workspace));
 +    }
@@ -2012,7 +2015,7 @@ index 0000000..14a5286
 +          value.offset(),
 +          MTL::TensorDataTypeBFloat16,
 +          width,
-+          64);
++          M);
 +    };
 +    binding.workspace_tensors.push_back(tensor(0, 1024));
 +    binding.workspace_tensors.push_back(tensor(1, 2048));
@@ -2026,6 +2029,7 @@ index 0000000..14a5286
 +    binding.workspace_tensors.push_back(tensor(7, 1024));
 +    binding.workspace_tensors.push_back(tensor(8, 1024));
 +    binding.workspace_tensors.push_back(tensor(9, 4608));
++    binding.workspace_rows = M;
 +  }
 +
 +  binding.dynamic_tensors.push_back(make_buffer_tensor(
@@ -2033,13 +2037,13 @@ index 0000000..14a5286
 +      inputs[0].offset(),
 +      MTL::TensorDataTypeBFloat16,
 +      1024,
-+      64));
++      M));
 +  binding.dynamic_tensors.push_back(make_buffer_tensor(
 +      buffer(output),
 +      output.offset(),
 +      MTL::TensorDataTypeBFloat16,
 +      1024,
-+      64));
++      M));
 +
 +  std::array<int, 5> tensor_offsets =
 +      operator_int4 ? std::array<int, 5>{1, 5, 8, 10, 12}
@@ -2363,7 +2367,7 @@ index 0000000..14a5286
 +    auto& arguments = binding.arguments[layer];
 +    encoder->setComputePipelineState(norm_pipeline);
 +    encoder->setArgumentTable(arguments[0].get());
-+    encoder->dispatchThreadgroups(MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++    encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +    timestamp();
 +    barrier();
 +    auto projection_pipeline = operator_int4
@@ -2379,7 +2383,7 @@ index 0000000..14a5286
 +        ? 4
 +        : (convolution ? conv_projection_simdgroups : 8);
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(projection_width / projection_tile, 1, 1),
++        MTL::Size(projection_width / projection_tile, M / 64, 1),
 +        MTL::Size(
 +            projection_pipeline->threadExecutionWidth() *
 +                projection_simdgroups,
@@ -2395,32 +2399,32 @@ index 0000000..14a5286
 +        encoder->setComputePipelineState(fused_conv_pipeline);
 +        encoder->setArgumentTable(arguments[3].get());
 +        encoder->dispatchThreadgroups(
-+            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +        timestamp();
 +      } else {
 +        encoder->setComputePipelineState(conv_prepare_pipeline);
 +        encoder->setArgumentTable(arguments[2].get());
 +        encoder->dispatchThreadgroups(
-+            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +        timestamp();
 +        barrier();
 +        encoder->setComputePipelineState(conv_pipeline);
 +        encoder->setArgumentTable(arguments[3].get());
 +        encoder->dispatchThreadgroups(
-+            MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +        timestamp();
 +      }
 +    } else {
 +      encoder->setComputePipelineState(qk_pipeline);
 +      encoder->setArgumentTable(arguments[2].get());
 +      encoder->dispatchThreadgroups(
-+          MTL::Size(64, 24, 1), MTL::Size(32, 1, 1));
++          MTL::Size(M, 24, 1), MTL::Size(32, 1, 1));
 +      timestamp();
 +      barrier();
 +      encoder->setComputePipelineState(attention_pipeline);
 +      encoder->setArgumentTable(arguments[3].get());
 +      encoder->dispatchThreadgroups(
-+          MTL::Size(64, 16, 1), MTL::Size(32, 1, 1));
++          MTL::Size(M, 16, 1), MTL::Size(32, 1, 1));
 +      timestamp();
 +    }
 +    barrier();
@@ -2429,7 +2433,7 @@ index 0000000..14a5286
 +    encoder->setComputePipelineState(output_pipeline);
 +    encoder->setArgumentTable(arguments[4].get());
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(1024 / (operator_int4 ? 64 : 16), 1, 1),
++        MTL::Size(1024 / (operator_int4 ? 64 : 16), M / 64, 1),
 +        MTL::Size(
 +            output_pipeline->threadExecutionWidth() * (operator_int4 ? 4 : 8),
 +            1,
@@ -2439,7 +2443,7 @@ index 0000000..14a5286
 +    encoder->setComputePipelineState(residual_norm_pipeline);
 +    encoder->setArgumentTable(arguments[5].get());
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++        MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +    timestamp();
 +    barrier();
 +    if (combined_ffn) {
@@ -2453,7 +2457,7 @@ index 0000000..14a5286
 +      encoder->setComputePipelineState(selected_gate_pipeline);
 +      encoder->setArgumentTable(arguments[6].get());
 +      encoder->dispatchThreadgroups(
-+          MTL::Size(9216 / selected_gate_tile, 1, 1),
++          MTL::Size(9216 / selected_gate_tile, M / 64, 1),
 +          MTL::Size(
 +              selected_gate_pipeline->threadExecutionWidth() *
 +                  (gate_scale_groups == 1 ? perchannel_gate_simdgroups : 4),
@@ -2464,14 +2468,14 @@ index 0000000..14a5286
 +      encoder->setComputePipelineState(swiglu_pipeline);
 +      encoder->setArgumentTable(arguments[7].get());
 +      encoder->dispatchThreadgroups(
-+          MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++          MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +      timestamp();
 +      barrier();
 +    } else {
 +      encoder->setComputePipelineState(gate_pipeline);
 +      encoder->setArgumentTable(arguments[6].get());
 +      encoder->dispatchThreadgroups(
-+          MTL::Size(4608 / 64, 1, 1),
++          MTL::Size(4608 / 64, M / 64, 1),
 +          MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
 +      timestamp();
 +      barrier();
@@ -2479,7 +2483,7 @@ index 0000000..14a5286
 +    encoder->setComputePipelineState(down_pipeline);
 +    encoder->setArgumentTable(arguments[8].get());
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(1024 / down_tile, 1, 1),
++        MTL::Size(1024 / down_tile, M / 64, 1),
 +        MTL::Size(
 +            down_pipeline->threadExecutionWidth() * down_simdgroups, 1, 1));
 +    timestamp();
@@ -2490,7 +2494,7 @@ index 0000000..14a5286
 +    encoder->setComputePipelineState(norm_pipeline);
 +    encoder->setArgumentTable(binding.final_norm_arguments.get());
 +    encoder->dispatchThreadgroups(
-+        MTL::Size(64, 1, 1), MTL::Size(256, 1, 1));
++        MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
 +  }
 +  encoder->endEncoding();
 +  command_buffer->endCommandBuffer();
@@ -2553,7 +2557,7 @@ index 0000000..14a5286
 +
 +} // namespace mlx::core
 diff --git a/mlx/fast.cpp b/mlx/fast.cpp
-index 37dcf61..907fb45 100644
+index 37dcf61..441ba21 100644
 --- a/mlx/fast.cpp
 +++ b/mlx/fast.cpp
 @@ -119,6 +119,297 @@ array quantized_matmul_residual(
@@ -2743,9 +2747,9 @@ index 37dcf61..907fb45 100644
 +  int layer_count = static_cast<int>(
 +      (layer_weights.size() - (has_final_norm ? 1 : 0)) / layer_stride);
 +  bool valid = s.device == Device::gpu && hidden.dtype() == bfloat16 &&
-+      hidden.ndim() == 3 && hidden.shape(0) == 1 &&
++      hidden.ndim() == 3 && hidden.shape(0) >= 1 && hidden.shape(0) <= 4 &&
 +      hidden.shape(1) == 64 && hidden.shape(2) == 1024 &&
-+      key_mask.dtype() == bool_ && key_mask.size() == 64 &&
++      key_mask.dtype() == bool_ && key_mask.size() == hidden.shape(0) * 64 &&
 +      (layer_weights.size() == 33 || layer_weights.size() == 176 ||
 +       layer_weights.size() == 177 || layer_weights.size() == 208 ||
 +       layer_weights.size() == 209);
@@ -3027,10 +3031,10 @@ index 6b54c21..31b306a 100644
 +
  } // namespace mlx::core::fast
 diff --git a/python/src/fast.cpp b/python/src/fast.cpp
-index 1cd2143..3314d6b 100644
+index 1cd2143..d1113bc 100644
 --- a/python/src/fast.cpp
 +++ b/python/src/fast.cpp
-@@ -363,6 +363,79 @@ void init_fast(nb::module_& parent_module) {
+@@ -363,6 +363,80 @@ void init_fast(nb::module_& parent_module) {
        nb::kw_only(),
        "stream"_a = nb::none());
  
@@ -3104,7 +3108,8 @@ index 1cd2143..3314d6b 100644
 +      R"pbdoc(
 +        Execute LFM2.5 encoder layers 10 through 12 (attention, centered
 +        short convolution, attention) and their calibrated FFNs in one Metal
-+        4 command buffer. This fixed-shape research primitive accepts B=1,L=64.
++        4 command buffer. Both the three-layer and full-encoder forms accept
++        B=1..4,L=64.
 +      )pbdoc");
 +
    m.def(

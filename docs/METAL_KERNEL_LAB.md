@@ -848,3 +848,21 @@ it is bit-exact to the two-dispatch path. Under active contention its randomized
 same-process median was 0.97646x the split path, but the 95% interval
 0.95458-1.03170 crossed parity. It must be rerun after the BF16 preflight returns
 below 8 ms before retention.
+
+### Full-region batch generalization
+
+The single-command-buffer encoder is no longer limited to B=1. Its native
+contract is B=1..4,L=64,H=1024. Workspace arrays and MTL tensor views are pooled
+by flattened row count, every MPP grid dispatches one 64-row tile per sequence,
+and attention, RoPE, masking, centered convolution, SwiGLU, residuals, and final
+RMSNorm preserve 64-token sequence boundaries. Unsupported B=5 and non-64-token
+shapes continue through the original dense layers.
+
+Functional acceptance used four independently masked token sequences. Pooled
+embedding cosine versus dense BF16 was 0.999965 at B=1, 0.999726 at B=2,
+0.999726 at B=3, and 0.999741 at B=4. All ten comparisons of a sequence run
+alone versus the same sequence inside B=1..4 were bit-exact, proving there is no
+cross-sequence contamination. B=5 fallback was also bit-exact to dense. Batch
+throughput remains unclaimed: an active unrelated Metal workload caused the
+post-trial BF16 envelope to reject the first B=4 timing run. The functional
+receipt is `benchmarks/metal4-mpp-encoder-batch-parity-20260801.json`.

@@ -347,10 +347,12 @@ class Metal4Int4Region3:
         import mlx.core as mx
 
         if (
-            values.shape == (1, 64, 1024)
+            values.ndim == 3
+            and 1 <= values.shape[0] <= 4
+            and values.shape[1:] == (64, 1024)
             and values.dtype == self._bfloat16
             and token_mask is not None
-            and token_mask.shape == (1, 64)
+            and token_mask.shape == values.shape[:2]
         ):
             return self._native(
                 mx.contiguous(values),

@@ -31,23 +31,29 @@ def preflight_median_ms(function, *, rounds: int = 3, inner: int = 5) -> float:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("artifact", type=Path)
+    parser.add_argument("--batch-size", type=int, choices=range(1, 5), default=1)
     parser.add_argument("--rounds", type=int, default=30)
     parser.add_argument("--inner", type=int, default=20)
     parser.add_argument(
         "--max-dense-ms",
         type=float,
-        default=8.0,
-        help="fail closed when either BF16 control median exceeds this value",
+        help="BF16 ceiling; defaults to 8 ms times the square root of batch size",
     )
     parser.add_argument(
         "--operator-mode", choices=("bf16", "int4-per-channel"), default="bf16"
     )
     args = parser.parse_args()
+    max_dense_ms = (
+        args.max_dense_ms
+        if args.max_dense_ms is not None
+        else 8.0 * args.batch_size**0.5
+    )
     encoder = Lfm2CodeMLX(args.artifact)
     tokens = encoder.tokenizer(
         [
-            "export async function indexRepository(root: string) "
-            "{ return embed(await readFile(root)); }"
+            "export async function indexRepository"
+            f"{index}(root: string) {{ return embed(await readFile(root)); }}"
+            for index in range(args.batch_size)
         ],
         padding="max_length",
         truncation=True,
@@ -93,13 +99,13 @@ def main() -> None:
             lambda: whole(dense_layers, dense_final_norm)
         ),
     }
-    if any(value > args.max_dense_ms for value in preflight.values()):
+    if any(value > max_dense_ms for value in preflight.values()):
         print(
             json.dumps(
                 {
                     "artifact": str(args.artifact),
                     "status": "rejected_control_envelope",
-                    "max_dense_ms": args.max_dense_ms,
+                    "max_dense_ms": max_dense_ms,
                     "preflight": preflight,
                 },
                 indent=2,
@@ -116,16 +122,16 @@ def main() -> None:
         args.inner,
     )
     control_valid = all(
-        float(result["dense_median_ms"]) <= args.max_dense_ms
+        float(result["dense_median_ms"]) <= max_dense_ms
         for result in (isolated_body, whole_encoder)
     )
     report = {
         "artifact": str(args.artifact),
-        "shape": [1, 64, 1024],
+        "shape": [args.batch_size, 64, 1024],
         "layers": list(range(16)),
         "rounds": args.rounds,
         "inner": args.inner,
-        "max_dense_ms": args.max_dense_ms,
+        "max_dense_ms": max_dense_ms,
         "control_envelope_valid": control_valid,
         "preflight": preflight,
         "operator_mode": args.operator_mode,
