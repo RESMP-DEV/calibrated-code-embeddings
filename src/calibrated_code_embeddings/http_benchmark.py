@@ -31,8 +31,19 @@ def request_embeddings(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(request, timeout=300) as response:
-        body = json.load(response)
+    error = None
+    for attempt in range(4):
+        try:
+            with urllib.request.urlopen(request, timeout=600) as response:
+                body = json.load(response)
+            break
+        except OSError as caught:
+            error = caught
+            if attempt == 3:
+                raise
+            time.sleep(2**attempt)
+    else:  # pragma: no cover
+        raise RuntimeError("embedding request failed") from error
     ordered = sorted(body["data"], key=lambda item: item["index"])
     return np.asarray([item["embedding"] for item in ordered], dtype=np.float32)
 
@@ -40,16 +51,25 @@ def request_embeddings(
 def encode(args, texts: list[str], kind: str) -> np.ndarray:
     prefix = args.query_prefix if kind == "query" else args.passage_prefix
     input_type = kind if args.send_input_type else None
+    checkpoint = args.output.with_suffix(args.output.suffix + ".parts")
+    checkpoint.mkdir(parents=True, exist_ok=True)
     vectors = []
     for start in range(0, len(texts), args.batch_size):
-        vectors.append(
-            request_embeddings(
+        part = checkpoint / f"{kind}-{start:08d}.npy"
+        if part.exists():
+            batch = np.load(part)
+        else:
+            batch = request_embeddings(
                 args.url,
                 args.model,
                 [prefix + text for text in texts[start : start + args.batch_size]],
                 input_type=input_type,
             )
-        )
+            np.save(part, batch)
+        expected = min(args.batch_size, len(texts) - start)
+        if batch.ndim != 2 or batch.shape[0] != expected:
+            raise ValueError(f"invalid checkpoint batch in {part}: {batch.shape}")
+        vectors.append(batch)
     output = np.concatenate(vectors)
     norms = np.linalg.norm(output, axis=1, keepdims=True)
     return output / np.maximum(norms, 1e-12)
