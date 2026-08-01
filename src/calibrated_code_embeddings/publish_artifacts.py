@@ -45,6 +45,7 @@ def _card(
     size: str,
     variant: str,
     results: list[tuple[str, dict[str, object]]],
+    cuda_result: dict[str, object],
 ) -> str:
     training = _read(artifact / "training_report.json")
     base_model = str(training["source_model"])
@@ -56,7 +57,22 @@ def _card(
         if quantized
         else "transformers, pytorch, bf16"
     )
+    library_name = "mlx" if quantized else "transformers"
     rows = "\n".join(_metric_row(label, result) for label, result in results)
+    cuda = cuda_result["cuda"]
+    assert isinstance(cuda, dict)
+    cuda_metrics = cuda_result["slices"]
+    assert isinstance(cuda_metrics, dict)
+    cuda_all = cuda_metrics["all"]
+    assert isinstance(cuda_all, dict)
+    cuda_receipt = (
+        f"A separate BF16 cross-runtime run on `{cuda['device']}` with PyTorch "
+        f"`{cuda['torch']}` produced MRR {float(cuda_all['mrr']):.4f}, "
+        f"{float(cuda_result['queries_per_second']):.1f} queries/s, "
+        f"{float(cuda_result['passages_per_second']):.1f} passages/s, and "
+        f"{int(cuda['peak_memory_bytes']) / 1_000_000:.1f} MB peak CUDA allocation. "
+        "CUDA throughput is reported separately and is not compared directly with Metal."
+    )
     receipt_lines = "\n".join(
         f"- `{name}`: {rows_count:,} rows, SHA-256 `{sha}`"
         for name, (rows_count, sha) in CORPUS_RECEIPTS.items()
@@ -113,7 +129,7 @@ license_name: lfm1.0
 license_link: LICENSE
 base_model: {base_model}
 pipeline_tag: feature-extraction
-library_name: transformers
+library_name: {library_name}
 tags:
 - code
 - embeddings
@@ -139,6 +155,8 @@ service baselines, not architecture-matched controls.
 | Model | MRR | R@1 | R@5 | R@10 | NDCG@10 | Python MRR | TypeScript MRR | Artifact |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 {rows}
+
+{cuda_receipt}
 
 ## Usage
 
@@ -172,6 +190,7 @@ def assemble(artifacts: Path, benchmarks: Path) -> list[Path]:
     }
     built = []
     for size in ("230M", "350M"):
+        cuda_path = benchmarks / f"lfm25-{size.lower()}-bf16-cuda-4k.json"
         model_results = {
             f"LFM2.5 {size} BF16": benchmarks / f"lfm25-{size.lower()}-bf16-4k.json",
             f"LFM2.5 {size} calibrated MXFP4": benchmarks
@@ -184,18 +203,20 @@ def assemble(artifacts: Path, benchmarks: Path) -> list[Path]:
             / f"lfm25-{size.lower()}-rtn-mxfp8-4k.json",
         }
         paths = {**model_results, **required}
-        missing = [str(path) for path in paths.values() if not path.exists()]
+        copy_paths = [*paths.values(), cuda_path]
+        missing = [str(path) for path in copy_paths if not path.exists()]
         if missing:
             raise FileNotFoundError("missing final benchmark receipts: " + ", ".join(missing))
         results = [(label, _read(path)) for label, path in paths.items()]
+        cuda_result = _read(cuda_path)
         for variant in ("BF16", "MXFP4-GPTQ", "MXFP8-GPTQ"):
             artifact = artifacts / f"LFM2.5-Encoder-{size}-Code-{variant}"
             destination = artifact / "benchmarks"
             destination.mkdir(exist_ok=True)
-            for path in paths.values():
+            for path in copy_paths:
                 shutil.copy2(path, destination / path.name)
             (artifact / "README.md").write_text(
-                _card(artifact, size, variant, results), encoding="utf-8"
+                _card(artifact, size, variant, results, cuda_result), encoding="utf-8"
             )
             built.append(artifact)
     return built
