@@ -9,13 +9,7 @@ from typing import Literal
 from .model import load_mlx_embedding_model
 
 DEFAULT_MODEL_PATH = os.environ.get(
-    "CODE_EMBEDDING_MODEL_PATH",
-    os.environ.get(
-        "JINA_CODE_MODEL_PATH",
-        "/Users/kearm/.cache/huggingface/hub/"
-        "models--jinaai--jina-code-embeddings-1.5b/"
-        "snapshots/39aeb4fb9b60f930934c78ae5d749a46287c248a",
-    ),
+    "CODE_EMBEDDING_MODEL_PATH", os.environ.get("JINA_CODE_MODEL_PATH", "")
 )
 MODEL_NAME = os.environ.get(
     "CODE_EMBEDDING_MODEL_NAME",
@@ -27,6 +21,8 @@ _model = None
 def get_model():
     global _model
     if _model is None:
+        if not DEFAULT_MODEL_PATH:
+            raise RuntimeError("set CODE_EMBEDDING_MODEL_PATH to a local artifact directory")
         _model = load_mlx_embedding_model(DEFAULT_MODEL_PATH)
     return _model
 
