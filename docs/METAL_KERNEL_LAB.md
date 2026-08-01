@@ -431,6 +431,16 @@ This experiment also established several rejection boundaries:
 - an FP4 constant lookup helped only the 3,072-row case and is selected there
   only by the FP16 policy; forcing it at 6,144 rows regressed.
 
+A follow-up packed-byte specialization reconstructs both FP4 nibbles as one
+`half2`, applies the shared E8M0 scale vectorially, and emits one threadgroup
+store. It was bit-exact and 0.25-0.93% faster than scalar decode at all four
+large shapes tested. The policy retains it except at 3,072 rows, where the
+constant LUT remains stronger. In the controlled run, the half2 path narrowed
+the 6,144-row result from 1.0223x to 1.0128x BF16 latency. Replacing the
+inter-tile threadgroup-memory fence with an execution-only barrier was also
+bit-exact, but ranged from a 0.3% improvement to a 1.1% regression and was
+rejected.
+
 The large-batch miss is now narrower and better localized. Further work should
 target inter-tile load/MMA overlap or projection-specific dispatch identity, not
 repeat global tile search or add graph-level casts.

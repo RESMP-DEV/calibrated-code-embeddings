@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "experiment": "native FP16 MXFP4 scalar versus half2 packed-byte decode",
+  "runtime": {
+    "mlx_revision": "7a1d4f5",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "libmlx_sha256": "c2bce067dfe9c2b529452f57479d84d2fcf26f6c96a18231dda89a87c662bad0",
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s"
+  },
+  "configuration": {
+    "quantized_dtype": "float16",
+    "shape_policy": "lfm25_350m_fp16",
+    "trim_endpoint_barriers": true,
+    "fp4_lut": false,
+    "warmups": 4,
+    "samples": 11,
+    "order": "alternating bf16, scalar, half2"
+  },
+  "measurements": [
+    {"sequence_length": 128, "batch_size": 16, "rows": 2048, "bf16_ms": 86.964832968, "scalar_ms": 86.736958008, "half2_ms": 86.316625006, "half2_to_scalar": 0.9951539342, "half2_to_bf16": 0.9925463208, "max_abs": 0.0},
+    {"sequence_length": 384, "batch_size": 4, "rows": 1536, "bf16_ms": 67.686124938, "scalar_ms": 66.706833080, "half2_ms": 66.447749967, "half2_to_scalar": 0.9961160933, "half2_to_bf16": 0.9817041532, "max_abs": 0.0},
+    {"sequence_length": 384, "batch_size": 8, "rows": 3072, "bf16_ms": 132.397165988, "scalar_ms": 131.910832948, "half2_ms": 131.585333031, "half2_to_scalar": 0.9975324247, "half2_to_bf16": 0.9938681999, "max_abs": 0.0},
+    {"sequence_length": 384, "batch_size": 16, "rows": 6144, "bf16_ms": 266.207041917, "scalar_ms": 272.146542091, "half2_ms": 269.620959065, "half2_to_scalar": 0.9907197681, "half2_to_bf16": 1.0128242932, "max_abs": 0.0}
+  ],
+  "conclusion": "retain half2 decode for FP16 MXFP4 except the separately measured 3072-row LUT specialization; 6144 rows remains 1.28% slower than BF16"
+}

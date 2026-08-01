@@ -1,5 +1,5 @@
 diff --git a/mlx/backend/metal/kernels/fp_quantized.h b/mlx/backend/metal/kernels/fp_quantized.h
-index 5dd81b4..a56c26c 100644
+index 5dd81b4..7282f38 100644
 --- a/mlx/backend/metal/kernels/fp_quantized.h
 +++ b/mlx/backend/metal/kernels/fp_quantized.h
 @@ -16,6 +16,9 @@ using namespace metal;
@@ -27,50 +27,68 @@ index 5dd81b4..a56c26c 100644
      } else {
        return U(*(thread fp4_e2m1*)(&x));
      }
-@@ -135,11 +140,11 @@ inline void qouter(const thread uint8_t* w, U x, U scale, thread U* result) {
+@@ -135,11 +140,28 @@ inline void qouter(const thread uint8_t* w, U x, U scale, thread U* result) {
    }
  }
  
 -template <typename U, int bits>
-+template <typename U, int bits, bool use_lut = false>
++template <
++    typename U,
++    int bits,
++    bool use_lut = false,
++    bool use_half2_decode = false>
  inline void dequantize(uint8_t w, U scale, threadgroup U* w_local) {
    if constexpr (bits == 4) {
 -    w_local[0] = scale * Dequantize<4, U>{}(w);
 -    w_local[1] = scale * Dequantize<4, U>{}(w >> 4);
-+    w_local[0] = scale * Dequantize<4, U, use_lut>{}(w);
-+    w_local[1] = scale * Dequantize<4, U, use_lut>{}(w >> 4);
++    if constexpr (use_half2_decode && metal::is_same_v<U, half>) {
++      ushort2 magnitude_bits =
++          ushort2(ushort(w & 7), ushort((w >> 4) & 7)) << 9;
++      half2 values = as_type<half2>(magnitude_bits);
++      values *= half2(16384.0h);
++      values *= half2(scale);
++      values = select(
++          values,
++          -values,
++          bool2((w & 0x08) != 0, (w & 0x80) != 0));
++      *((threadgroup half2*)w_local) = values;
++    } else {
++      w_local[0] = scale * Dequantize<4, U, use_lut>{}(w);
++      w_local[1] = scale * Dequantize<4, U, use_lut>{}(w >> 4);
++    }
    } else {
      w_local[0] = scale * Dequantize<8, U>{}(w);
    }
-@@ -153,7 +158,8 @@ template <
+@@ -153,7 +175,9 @@ template <
      short reduction_dim,
      short tgp_size,
      short group_size,
 -    short bits>
 +    short bits,
-+    bool use_lut = false>
++    bool use_lut = false,
++    bool use_half2_decode = false>
  struct QuantizedBlockLoader {
    MLX_MTL_CONST short pack_factor = get_pack_factor<8, bits>();
    MLX_MTL_CONST short bytes_per_pack = get_bytes_per_pack();
-@@ -210,7 +216,7 @@ struct QuantizedBlockLoader {
+@@ -210,7 +234,7 @@ struct QuantizedBlockLoader {
  
      T scale = dequantize_scale<T, group_size>(*scales);
      for (int i = 0; i < n_reads; i++) {
 -      dequantize<T, bits>(
-+      dequantize<T, bits, use_lut>(
++      dequantize<T, bits, use_lut, use_half2_decode>(
            src[i * bytes_per_pack], scale, dst + i * pack_factor);
      }
    }
-@@ -236,7 +242,7 @@ struct QuantizedBlockLoader {
+@@ -236,7 +260,7 @@ struct QuantizedBlockLoader {
  
      T scale = dequantize_scale<T, group_size>(*scales);
      for (int i = 0; i < n_reads; i++) {
 -      dequantize<T, bits>(
-+      dequantize<T, bits, use_lut>(
++      dequantize<T, bits, use_lut, use_half2_decode>(
            src[i * bytes_per_pack], scale, dst + i * pack_factor);
      }
    }
-@@ -744,6 +750,110 @@ METAL_FUNC void fp_qvm_impl(
+@@ -744,6 +768,110 @@ METAL_FUNC void fp_qvm_impl(
    }
  }
  
@@ -181,7 +199,7 @@ index 5dd81b4..a56c26c 100644
  template <
      typename T,
      const int group_size,
-@@ -751,12 +861,18 @@ template <
+@@ -751,12 +879,19 @@ template <
      const bool aligned_N,
      const int BM = 32,
      const int BK = 32,
@@ -191,7 +209,8 @@ index 5dd81b4..a56c26c 100644
 +    const int WN = 2,
 +    const bool add_residual = false,
 +    const bool use_lut = false,
-+    const bool trim_endpoint_barriers = false>
++    const bool trim_endpoint_barriers = false,
++    const bool use_half2_decode = false>
  METAL_FUNC void fp_qmm_t_impl(
      const device uint32_t* w,
      const device uint8_t* scales,
@@ -201,7 +220,7 @@ index 5dd81b4..a56c26c 100644
      threadgroup T* Xs,
      threadgroup T* Ws,
      const constant int& K,
-@@ -772,8 +888,6 @@ METAL_FUNC void fp_qmm_t_impl(
+@@ -772,8 +907,6 @@ METAL_FUNC void fp_qmm_t_impl(
  
    (void)lid;
  
@@ -210,17 +229,18 @@ index 5dd81b4..a56c26c 100644
    constexpr int pack_factor = get_pack_factor<8, bits>();
    constexpr int bytes_per_pack = get_bytes_per_pack();
  
-@@ -792,7 +906,8 @@ METAL_FUNC void fp_qmm_t_impl(
+@@ -792,7 +925,9 @@ METAL_FUNC void fp_qmm_t_impl(
        1,
        WM * WN * SIMD_SIZE,
        group_size,
 -      bits>;
 +      bits,
-+      use_lut>;
++      use_lut,
++      use_half2_decode>;
  
    // Set the block
    const int K_w = K * bytes_per_pack / pack_factor;
-@@ -806,6 +921,9 @@ METAL_FUNC void fp_qmm_t_impl(
+@@ -806,6 +941,9 @@ METAL_FUNC void fp_qmm_t_impl(
    wl += y_col * K_w;
    scales += y_col * K_g;
    y += y_row * static_cast<int64_t>(N) + y_col;
@@ -230,7 +250,7 @@ index 5dd81b4..a56c26c 100644
  
    // Make the x loader and mma operation
    const short num_els = min(BM, M - y_row);
-@@ -848,21 +966,50 @@ METAL_FUNC void fp_qmm_t_impl(
+@@ -848,21 +986,50 @@ METAL_FUNC void fp_qmm_t_impl(
          loader_w.next();
        }
      } else {
@@ -287,7 +307,7 @@ index 5dd81b4..a56c26c 100644
    if (num_els < BM || num_outs < BN) {
      mma_op.store_result_safe(y, N, short2(num_outs, num_els));
    } else {
-@@ -1362,7 +1509,11 @@ template <
+@@ -1362,7 +1529,12 @@ template <
      const bool batched,
      const int BM = 32,
      const int BK = 32,
@@ -296,11 +316,12 @@ index 5dd81b4..a56c26c 100644
 +    const int WM = 2,
 +    const int WN = 2,
 +    const bool use_lut = false,
-+    const bool trim_endpoint_barriers = false>
++    const bool trim_endpoint_barriers = false,
++    const bool use_half2_decode = false>
  [[kernel]] void fp_qmm_t(
      const device uint32_t* w,
      const device uint8_t* scales,
-@@ -1405,8 +1556,51 @@ template <
+@@ -1405,8 +1577,52 @@ template <
          s_strides,
          tid);
    }
@@ -318,7 +339,8 @@ index 5dd81b4..a56c26c 100644
 +      WN,
 +      false,
 +      use_lut,
-+      trim_endpoint_barriers>(
++      trim_endpoint_barriers,
++      use_half2_decode>(
 +      w, scales, x, y, nullptr, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
 +}
 +
@@ -354,7 +376,7 @@ index 5dd81b4..a56c26c 100644
  }
  
  template <
-@@ -1682,7 +1876,7 @@ template <
+@@ -1682,7 +1898,7 @@ template <
        s_strides,
        tid);
    fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN>(
@@ -363,7 +385,7 @@ index 5dd81b4..a56c26c 100644
  }
  
  template <
-@@ -1727,6 +1921,7 @@ template <
+@@ -1727,6 +1943,7 @@ template <
        scales,
        x,
        y,
@@ -627,10 +649,10 @@ index 87d2bf5..560fef4 100644
    std::ostringstream kname;
  
 diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
-index 62d4871..0ceaedf 100644
+index 62d4871..fe87487 100644
 --- a/mlx/backend/metal/quantized.cpp
 +++ b/mlx/backend/metal/quantized.cpp
-@@ -805,16 +805,253 @@ void qmm(
+@@ -805,16 +805,258 @@ void qmm(
  
    int B = out.size() / M / N;
  
@@ -879,6 +901,11 @@ index 62d4871..0ceaedf 100644
 +      (trim_barrier_setting > 0 ||
 +       (trim_barrier_setting == 0 && x.dtype() == float16 &&
 +        env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16"));
++  int half2_decode_setting = env::get_var("MLX_QMM_FP4_HALF2_DECODE", 0);
++  bool half2_decode = transpose && bits == 4 && x.dtype() == float16 &&
++      (half2_decode_setting > 0 ||
++       (half2_decode_setting == 0 && !fp4_lut &&
++        env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16"));
    MTL::Size group_dims(32, wn, wm);
    MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);
  
@@ -889,7 +916,7 @@ index 62d4871..0ceaedf 100644
    bool batched = B > 1;
    std::string type_string = get_type_string(x.dtype());
    concatenate(
-@@ -825,6 +1062,18 @@ void qmm(
+@@ -825,6 +1067,19 @@ void qmm(
        group_size,
        "_b_",
        bits,
@@ -905,10 +932,11 @@ index 62d4871..0ceaedf 100644
 +      wn,
 +      fp4_lut ? "_fp4_lut_1" : "_fp4_lut_0",
 +      trim_endpoint_barriers ? "_trim_barriers_1" : "_trim_barriers_0",
++      half2_decode ? "_half2_decode_1" : "_half2_decode_0",
        transpose ? (aligned ? "_alN_true" : "_alN_false") : "",
        batched ? "_batch_1" : "_batch_0");
    std::string template_def;
-@@ -839,7 +1088,14 @@ void qmm(
+@@ -839,7 +1094,15 @@ void qmm(
          group_size,
          bits,
          aligned,
@@ -920,11 +948,12 @@ index 62d4871..0ceaedf 100644
 +        wm,
 +        wn,
 +        fp4_lut,
-+        trim_endpoint_barriers);
++        trim_endpoint_barriers,
++        half2_decode);
    } else {
      kernel = get_quantized_kernel_wrapped(
          d, kname, "qmm_n", mode, type_string, group_size, bits, batched);
-@@ -1552,6 +1808,161 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
+@@ -1552,6 +1815,161 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
    return;
  }
  
