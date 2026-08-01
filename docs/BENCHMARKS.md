@@ -25,8 +25,12 @@ Required corpus receipts:
   `9ac88b3138de4ca94c2ef3a87ccf19381fc76265c2bc9d65b4791983d0315096`
 - test: 6,995 rows, SHA-256
   `9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315`
-- calibration: 4,096 rows, SHA-256
-  `2df9318fe7ca53aaa2c7f2c63dba09b626dadc6fa5674c61250f675143dd3dcd`
+- calibration: 4,096 language-round-robin rows, SHA-256
+  `ee9edaf80a6854c18053b96521090a51bdb76642abeb98618d7aed36e70b6de9`
+
+Training deterministically caps each language at 3,000 pairs. The resulting 24,626-pair
+training view gives Python 3,000 examples, TypeScript 2,945, and Rust 2,980; the smaller
+C/C++ and configuration-language strata are retained without synthetic duplication.
 
 The model card must distinguish measured results from hypotheses. A per-language win,
 especially on a small slice, is not evidence of general superiority.
