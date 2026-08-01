@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "jina-code-mlx"
+version = "0.1.0"
+description = "Reproducible code corpus, calibrated MXFP4 conversion, and native MLX serving for Jina Code Embeddings"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "ruff>=0.11"]
+mlx = [
+  "fastapi>=0.116",
+  "mlx>=0.32",
+  "mlx-lm>=0.30",
+  "transformers>=5.0",
+  "uvicorn>=0.35",
+]
+reference = ["torch>=2.8", "transformers>=5.0"]
+
+[project.scripts]
+jina-code-corpus = "jina_code_mlx.corpus:main"
+jina-code-calibrate = "jina_code_mlx.calibration:main"
+jina-code-benchmark = "jina_code_mlx.benchmark:main"
+jina-code-benchmark-suite = "jina_code_mlx.benchmark_suite:main"
+jina-code-cuda-calibrate = "jina_code_mlx.cuda_calibration:main"
+jina-code-parity = "jina_code_mlx.parity:main"
+jina-code-rtn = "jina_code_mlx.rtn:main"
+jina-code-serve = "jina_code_mlx.server:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jina_code_mlx"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
