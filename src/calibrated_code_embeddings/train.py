@@ -11,6 +11,7 @@ import os
 import random
 import shutil
 import time
+from collections import Counter, defaultdict
 from pathlib import Path
 
 QUERY_PREFIX = "query: "
@@ -33,6 +34,27 @@ def load_rows(path: Path, limit: int | None = None) -> list[dict[str, object]]:
             if limit and len(rows) >= limit:
                 break
     return rows
+
+
+def balance_languages(
+    rows: list[dict[str, object]], rows_per_language: int, seed: int
+) -> list[dict[str, object]]:
+    if rows_per_language <= 0:
+        return rows
+    buckets: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for row in rows:
+        buckets[str(row["language"])].append(row)
+    selected = []
+    for _language, values in sorted(buckets.items()):
+        selected.extend(
+            sorted(
+                values,
+                key=lambda row: hashlib.sha256(
+                    f"language-balance-v1\0{seed}\0{row['pair_id']}".encode()
+                ).digest(),
+            )[:rows_per_language]
+        )
+    return selected
 
 
 def mean_pool(hidden, attention_mask, torch):
@@ -210,6 +232,12 @@ def main() -> None:
     parser.add_argument("--temperature", type=float, default=0.05)
     parser.add_argument("--validation-limit", type=int, default=3000)
     parser.add_argument("--train-limit", type=int, default=0, help="zero means all rows")
+    parser.add_argument(
+        "--rows-per-language",
+        type=int,
+        default=3000,
+        help="deterministic cap per language; zero disables balancing",
+    )
     parser.add_argument("--seed", type=int, default=17)
     args = parser.parse_args()
     if args.output.exists():
@@ -246,7 +274,8 @@ def main() -> None:
         model.gradient_checkpointing_enable()
     model.train()
 
-    train_rows = load_rows(args.train, args.train_limit or None)
+    source_train_rows = load_rows(args.train, args.train_limit or None)
+    train_rows = balance_languages(source_train_rows, args.rows_per_language, args.seed)
     validation_rows = load_rows(args.validation, args.validation_limit)
     optimizer = torch.optim.AdamW(
         model.parameters(), lr=args.learning_rate, weight_decay=args.weight_decay
@@ -333,6 +362,10 @@ def main() -> None:
         "train_sha256": sha256_file(args.train),
         "validation_sha256": sha256_file(args.validation),
         "train_rows": len(train_rows),
+        "source_train_rows": len(source_train_rows),
+        "training_language_counts": dict(
+            sorted(Counter(str(row["language"]) for row in train_rows).items())
+        ),
         "validation_rows": len(validation_rows),
         "configuration": {
             key: str(value) if isinstance(value, Path) else value
