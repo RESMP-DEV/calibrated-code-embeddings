@@ -198,7 +198,7 @@ def _reranker_scores(
     prefix_tokens = tokenizer.encode(RERANKER_PREFIX, add_special_tokens=False)
     suffix_tokens = tokenizer.encode(RERANKER_SUFFIX, add_special_tokens=False)
     output = np.empty(candidates.shape, dtype=np.float32)
-    scores: list[np.ndarray] = []
+    flat_output = output.reshape(-1)
     pair_count = candidates.size
     with torch.inference_mode():
         for start in range(0, pair_count, batch_size):
@@ -223,10 +223,9 @@ def _reranker_scores(
             ]
             inputs = tokenizer.pad(encoded, padding=True, return_tensors="pt").to(device)
             with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
-                final_logits = model(**inputs).logits[:, -1, :]
+                final_logits = model(**inputs, logits_to_keep=1).logits[:, -1, :]
             score = final_logits[:, true_id] - final_logits[:, false_id]
-            scores.append(score.float().cpu().numpy())
-    output[:] = np.concatenate(scores).reshape(candidates.shape)
+            flat_output[start:stop] = score.float().cpu().numpy()
     return output
 
 
@@ -377,7 +376,7 @@ def main() -> None:
     parser.add_argument("--candidate-count", type=int, default=8)
     parser.add_argument("--teacher-temperature", type=float, default=0.05)
     parser.add_argument("--embedding-batch-size", type=int, default=16)
-    parser.add_argument("--reranker-batch-size", type=int, default=1)
+    parser.add_argument("--reranker-batch-size", type=int, default=4)
     parser.add_argument("--logit-chunk-size", type=int, default=256)
     parser.add_argument("--query-length", type=int, default=512)
     parser.add_argument("--passage-length", type=int, default=2048)
