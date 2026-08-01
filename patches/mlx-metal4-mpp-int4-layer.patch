@@ -55,10 +55,10 @@ index edc169e..55d7a97 100644
      steel/defines.h
 diff --git a/mlx/backend/metal/kernels/metal4_mpp_int4.metal b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
 new file mode 100644
-index 0000000..8c7b3b3
+index 0000000..dfbc798
 --- /dev/null
 +++ b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
-@@ -0,0 +1,974 @@
+@@ -0,0 +1,1034 @@
 +#include <metal_stdlib>
 +#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
 +
@@ -574,6 +574,66 @@ index 0000000..8c7b3b3
 +  result.store(output);
 +}
 +
++kernel void metal4_mpp_bfloat_down_residual_n8_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 8;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residualValues =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residualValues.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_n8_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 8;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residualValues =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residualValues.get(i))));
++    }
++  }
++  result.store(output);
++}
++
 +kernel void metal4_mpp_bfloat_down_residual_sg4(
 +    uint2 tgid [[threadgroup_position_in_grid]],
 +    tensor<device bfloat, dextents<int32_t, 2>> A,
@@ -1035,10 +1095,10 @@ index 0000000..8c7b3b3
 +}
 diff --git a/mlx/backend/metal/metal4_mpp.cpp b/mlx/backend/metal/metal4_mpp.cpp
 new file mode 100644
-index 0000000..9d94454
+index 0000000..364c5a6
 --- /dev/null
 +++ b/mlx/backend/metal/metal4_mpp.cpp
-@@ -0,0 +1,1739 @@
+@@ -0,0 +1,1761 @@
 +// Copyright © 2026 Apple Inc.
 +
 +#include <array>
@@ -2416,7 +2476,13 @@ index 0000000..9d94454
 +      device.get_kernel("metal4_mpp_bfloat_int4_group256_matmul");
 +  auto swiglu_pipeline =
 +      device.get_kernel("metal4_bfloat_interleaved_swiglu_4608");
-+  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto down_n16_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto down_pipeline = down_n16_sg8_pipeline;
++  auto down_n8_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n8_sg8");
++  auto down_n8_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n8_sg4");
 +  auto down_sg4_pipeline =
 +      device.get_kernel("metal4_mpp_bfloat_down_residual_sg4");
 +  auto down_n32_sg8_pipeline =
@@ -2456,18 +2522,34 @@ index 0000000..9d94454
 +    }
 +  }
 +
-+  int down_tile = 16;
-+  int down_simdgroups = 8;
++  int down_tile = M == 64 ? 8 : 16;
++  int down_simdgroups = M == 64 ? 4 : 8;
++  if (M == 64) down_pipeline = down_n8_sg4_pipeline;
 +  if (const char* requested_down = std::getenv("MLX_METAL4_DOWN_VARIANT")) {
-+    if (std::strcmp(requested_down, "n16_sg4") == 0) {
++    if (std::strcmp(requested_down, "n8_sg8") == 0) {
++      down_tile = 8;
++      down_simdgroups = 8;
++      down_pipeline = down_n8_sg8_pipeline;
++    } else if (std::strcmp(requested_down, "n8_sg4") == 0) {
++      down_tile = 8;
++      down_simdgroups = 4;
++      down_pipeline = down_n8_sg4_pipeline;
++    } else if (std::strcmp(requested_down, "n16_sg4") == 0) {
++      down_tile = 16;
 +      down_simdgroups = 4;
 +      down_pipeline = down_sg4_pipeline;
 +    } else if (std::strcmp(requested_down, "n32_sg8") == 0) {
 +      down_tile = 32;
++      down_simdgroups = 8;
 +      down_pipeline = down_n32_sg8_pipeline;
-+    } else if (std::strcmp(requested_down, "n16_sg8") != 0) {
++    } else if (std::strcmp(requested_down, "n16_sg8") == 0) {
++      down_tile = 16;
++      down_simdgroups = 8;
++      down_pipeline = down_n16_sg8_pipeline;
++    } else {
 +      throw std::runtime_error(
-+          "MLX_METAL4_DOWN_VARIANT must be n16_sg4, n16_sg8, or n32_sg8");
++          "MLX_METAL4_DOWN_VARIANT must be n8_sg4, n8_sg8, n16_sg4, "
++          "n16_sg8, or n32_sg8");
 +    }
 +  }
 +

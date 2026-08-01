@@ -174,7 +174,9 @@ def main() -> None:
         "perchannel_gate_simdgroups": int(
             os.environ.get("MLX_METAL4_GATE_SIMDGROUPS", "4")
         ),
-        "down_variant": os.environ.get("MLX_METAL4_DOWN_VARIANT", "n16_sg8"),
+        "down_variant": os.environ.get(
+            "MLX_METAL4_DOWN_VARIANT", "auto_b1_n8_sg4_else_n16_sg8"
+        ),
         "conv_projection_variant": os.environ.get(
             "MLX_METAL4_CONV_PROJECTION_VARIANT", "n64_sg4"
         ),

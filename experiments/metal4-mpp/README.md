@@ -62,3 +62,7 @@ projection with SwiGLU through a BF16 threadgroup tile. It is enabled by default
 set `MLX_METAL4_FUSE_SWIGLU=0` only for the split-path negative control. See
 `benchmarks/metal4-mpp-encoder-swiglu-fusion-20260801.json` for clean paired
 timings, N64 and direct-token negative controls, parity, and confidence intervals.
+
+Down projection is shape-aware: B=1 uses N8 SG4, while B=2..4 use N16 SG8.
+Forced controls are available through `MLX_METAL4_DOWN_VARIANT` with
+`n8_sg4`, `n8_sg8`, `n16_sg4`, `n16_sg8`, or `n32_sg8`.

@@ -923,3 +923,18 @@ but measured `1.00973x` the embedded-input path (CI `1.00809-1.01172`). The
 extra native dispatch costs more than the queue handoff it removes, so public
 `encode()` retains MLX embedding lookup. The full receipt is
 `benchmarks/metal4-mpp-encoder-swiglu-fusion-20260801.json`.
+
+### Shape-aware down projection
+
+The BF16 4,608-by-1,024 down projection has a batch-dependent occupancy
+crossover. At B=1, N8 SG4 was bit-exact and `0.99007x` N16 SG8 (95% CI
+`0.98737-0.99400`), while N8 SG8 regressed to `1.03433x`. At B=4, N8 SG4
+reversed to `1.05153x` N16 SG8 (CI `1.04937-1.05300`). The default therefore
+selects N8 SG4 only when flattened rows equal 64 and retains N16 SG8 for B=2..4;
+`MLX_METAL4_DOWN_VARIANT` can still force every measured schedule.
+
+With this automatic crossover, the admitted B=1 public boundary improved to
+`5.3743 ms` versus `5.6573 ms` BF16, ratio `0.94527` (95% CI
+`0.94222-0.94981`), a 5.47% speedup. B=4 independently remained below BF16 at
+`13.4210 ms` versus `13.5235 ms`, ratio `0.99204` (CI
+`0.98933-0.99288`). Both runs passed their absolute BF16 control ceilings.

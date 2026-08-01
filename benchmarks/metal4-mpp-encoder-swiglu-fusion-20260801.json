@@ -5,8 +5,27 @@
   },
   "build": {
     "core_cpython_313_darwin_sha256": "e00a7644edc5c76ca5f84d0837b144097b68fc20606ddf2a3e7b6551f09ed209",
-    "mlx_metallib_sha256": "085dc9449619a1d472b5c161dd107f4fcd7655241091de8054870dd650466431",
-    "patch_sha256": "78b3a83b31de0f6e87abaa4ad7597dbe33abcd10bb14853e97da7d5f823e0822"
+    "libmlx_dylib_sha256": "851178a678e172c4eacd101ba063100280648bf0395c331687f3baf0261afd60",
+    "mlx_metallib_sha256": "2e4d767801220d00ae04371d756beea3baf648a72f07e90acbcd9386dd50373b",
+    "patch_sha256": "6931d3bab391bdc9ea73201e1977bbf275eb4cd03263647ee3279db39b605cf7"
+  },
+  "adaptive_down_schedule": {
+    "batch_1": {
+      "n8_sg4_over_n16_sg8": 0.9900717113917521,
+      "paired_ratio_bootstrap_95ci": [0.9873675355332278, 0.9939965605301045],
+      "parity": "bit-exact",
+      "selected": "n8_sg4"
+    },
+    "batch_4": {
+      "n8_sg4_over_n16_sg8": 1.0515280483544553,
+      "paired_ratio_bootstrap_95ci": [1.0493673293308845, 1.0530036536713885],
+      "parity": "bit-exact",
+      "selected": "n16_sg8"
+    },
+    "n8_sg8_negative_control_batch_1": {
+      "paired_ratio_over_n16_sg8": 1.0343329834535702,
+      "paired_ratio_bootstrap_95ci": [1.0314163574947273, 1.0363284577005745]
+    }
   },
   "cuda_calibration_contract": {
     "cuda": "12.6",
@@ -74,6 +93,25 @@
       "paired_ratio": 0.9512738120048292,
       "paired_ratio_bootstrap_95ci": [0.9469989930282489, 0.9558348111369029]
     }
+  },
+  "shape_aware_end_to_end": {
+    "batch_1": {
+      "bf16_median_ms": 5.65732085,
+      "control_envelope_valid": true,
+      "metal4_median_ms": 5.374298975,
+      "paired_ratio": 0.9452723818098251,
+      "paired_ratio_bootstrap_95ci": [0.942221282035673, 0.9498087602039468],
+      "rounds_inner": [60, 20]
+    },
+    "batch_4": {
+      "bf16_median_ms": 13.52346665,
+      "control_envelope_valid": true,
+      "metal4_median_ms": 13.4210271,
+      "paired_ratio": 0.9920357174818657,
+      "paired_ratio_bootstrap_95ci": [0.9893343920878335, 0.9928766393305848],
+      "rounds_inner": [30, 10]
+    },
+    "schedule": "B1 N8 SG4; B2-B4 N16 SG8"
   },
   "split_vs_fused": {
     "batch_1": {
