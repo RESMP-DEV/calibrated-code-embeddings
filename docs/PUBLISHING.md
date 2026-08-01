@@ -1,9 +1,10 @@
 # Publishing contract
 
-Publish two model repositories per trained backbone:
+Publish three model repositories per trained backbone:
 
 - the complete contrastively fine-tuned BF16 encoder;
 - the activation-calibrated block-GPTQ MXFP4 encoder for native MLX.
+- the activation-calibrated block-GPTQ MXFP8 encoder for native MLX.
 
 Native RTN MXFP4 is a required matched benchmark control but is not a release artifact by
 default. Nomic and the existing calibrated Jina model are external baselines and must not

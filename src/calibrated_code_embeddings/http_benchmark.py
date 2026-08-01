@@ -79,12 +79,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     rows = load_rows(args.corpus, args.limit)
     languages = np.asarray([str(row["language"]) for row in rows])
     started = time.perf_counter()
-    queries = encode(args, [str(row["query"]) for row in rows], "query")
+    queries = encode(args, [str(row["query"])[: args.max_query_chars] for row in rows], "query")
     query_seconds = time.perf_counter() - started
     started = time.perf_counter()
     passages = encode(
         args,
-        [str(row.get("passage", row.get("text", ""))) for row in rows],
+        [str(row.get("passage", row.get("text", "")))[: args.max_passage_chars] for row in rows],
         "passage",
     )
     passage_seconds = time.perf_counter() - started
@@ -103,6 +103,10 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         "dimensions": int(queries.shape[1]),
         "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
         "samples": len(rows),
+        "input_limits": {
+            "max_query_chars": args.max_query_chars,
+            "max_passage_chars": args.max_passage_chars,
+        },
         "language_counts": dict(sorted(counts.items())),
         "query_prefix": args.query_prefix,
         "passage_prefix": args.passage_prefix,
@@ -125,6 +129,8 @@ def main() -> None:
     parser.add_argument("--query-prefix", default="")
     parser.add_argument("--passage-prefix", default="")
     parser.add_argument("--send-input-type", action="store_true")
+    parser.add_argument("--max-query-chars", type=int, default=1200)
+    parser.add_argument("--max-passage-chars", type=int, default=4000)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     result = run(args)

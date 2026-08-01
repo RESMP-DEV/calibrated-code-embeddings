@@ -60,15 +60,23 @@ def run(args: argparse.Namespace) -> dict[str, object]:
     model = load_mlx_embedding_model(args.model)
     started = time.perf_counter()
     queries = np.asarray(
-        model.encode([str(row["query"]) for row in rows], input_type="query").vectors,
+        model.encode(
+            [str(row["query"])[: args.max_query_chars] for row in rows],
+            input_type="query",
+            truncate=args.query_tokens,
+        ).vectors,
         dtype=np.float32,
     )
     query_seconds = time.perf_counter() - started
     started = time.perf_counter()
     passages = np.asarray(
         model.encode(
-            [str(row.get("passage", row.get("text", ""))) for row in rows],
+            [
+                str(row.get("passage", row.get("text", "")))[: args.max_passage_chars]
+                for row in rows
+            ],
             input_type="passage",
+            truncate=args.passage_tokens,
         ).vectors,
         dtype=np.float32,
     )
@@ -92,6 +100,12 @@ def run(args: argparse.Namespace) -> dict[str, object]:
         "corpus": str(args.corpus),
         "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
         "samples": len(rows),
+        "input_limits": {
+            "max_query_chars": args.max_query_chars,
+            "max_passage_chars": args.max_passage_chars,
+            "query_tokens": args.query_tokens,
+            "passage_tokens": args.passage_tokens,
+        },
         "language_counts": dict(sorted(counts.items())),
         "query_seconds": query_seconds,
         "passage_seconds": passage_seconds,
@@ -127,6 +141,10 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--embeddings-output", type=Path)
     parser.add_argument("--reference-embeddings", type=Path)
+    parser.add_argument("--max-query-chars", type=int, default=1200)
+    parser.add_argument("--max-passage-chars", type=int, default=4000)
+    parser.add_argument("--query-tokens", type=int, default=512)
+    parser.add_argument("--passage-tokens", type=int, default=2048)
     args = parser.parse_args()
     result = run(args)
     rendered = json.dumps(result, indent=2, sort_keys=True) + "\n"

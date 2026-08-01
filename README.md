@@ -1,7 +1,7 @@
 # Calibrated Code Embeddings
 
 An end-to-end workbench for training code-retrieval encoders and producing calibrated,
-native MLX MXFP4 artifacts. The first release fine-tunes LiquidAI's bidirectional
+native MLX MXFP4 and MXFP8 artifacts. The first release fine-tunes LiquidAI's bidirectional
 LFM2.5 Encoder 230M and 350M backbones with symmetric in-batch InfoNCE, then compares
 their BF16, native round-to-nearest (RTN), and activation-calibrated block-GPTQ MXFP4
 variants on one untouched multilingual retrieval test set.
@@ -42,12 +42,19 @@ code-embedding-cuda-calibrate \
   --model artifacts/LFM2.5-Encoder-230M-Code-BF16 \
   --corpus /path/to/corpus-v1/calibration.jsonl \
   --output artifacts/LFM2.5-Encoder-230M-Code-MXFP4-GPTQ
+
+# Preserve more quality with the same calibrated path and native MXFP8 packing.
+code-embedding-cuda-calibrate \
+  --model artifacts/LFM2.5-Encoder-230M-Code-BF16 \
+  --corpus /path/to/corpus-v1/calibration.jsonl \
+  --mode mxfp8 \
+  --output artifacts/LFM2.5-Encoder-230M-Code-MXFP8-GPTQ
 ```
 
 The CUDA calibrator computes an exact 32-by-32 activation Hessian within each native
-MXFP4 group, performs GPTQ error propagation, searches nearby E8M0 scales, and always
+MX group, performs GPTQ error propagation, searches nearby E8M0 scales, and always
 retains native RTN as a per-group fallback. The result remains standard MLX
-`mode="mxfp4"`, group size 32, with E2M1 values and E8M0 scales.
+`mode="mxfp4"` or `mode="mxfp8"`, group size 32, with E2M1 or E4M3 values and E8M0 scales.
 
 ## Run natively on Apple Silicon
 
@@ -63,5 +70,6 @@ The native bidirectional LFM2.5 body uses non-causal attention, centered short
 convolutions, attention-mask mean pooling, and L2 normalization.
 
 See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
-contract. Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
+contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal
+kernels. Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
 Open License v1.0 and its attribution and commercial-use conditions.

@@ -152,11 +152,14 @@ class Lfm2CodeMLX:
         mx = self.mx
         vectors: list[list[float] | None] = [None] * len(texts)
         token_count = 0
-        batch_size = 16
         prepared = [self._prepare(text, input_type) for text in texts]
         order = sorted(range(len(prepared)), key=lambda index: len(prepared[index]))
-        for start in range(0, len(order), batch_size):
+        start = 0
+        while start < len(order):
+            length = len(prepared[order[start]])
+            batch_size = 1 if length > 2000 else 2 if length > 1000 else 4 if length > 500 else 16
             indices = order[start : start + batch_size]
+            start += len(indices)
             encoded = self.tokenizer(
                 [prepared[index] for index in indices],
                 padding=True,

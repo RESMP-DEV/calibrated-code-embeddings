@@ -1,4 +1,4 @@
-"""CUDA calibration backend that emits byte-compatible native MLX MXFP4 tensors."""
+"""CUDA calibration backend that emits byte-compatible native MLX MX tensors."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import shutil
 import time
 from pathlib import Path
 
-from .calibration import MXFP4_BITS, MXFP4_GROUP_SIZE, calibration_tokens
+from .calibration import MXFP4_GROUP_SIZE, calibration_tokens
 
 
 def e2m1_codes(values, torch):
@@ -39,13 +39,23 @@ def e2m1_codes(values, torch):
     return magnitude | ((values < 0).to(torch.uint8) * 8)
 
 
-def pack_codes(codes, torch):
-    reshaped = codes.reshape(*codes.shape[:-1], codes.shape[-1] // 8, 8).to(torch.int64)
-    shifts = torch.arange(0, 32, 4, device=codes.device, dtype=torch.int64)
+def e4m3_codes(values, torch):
+    """Encode saturated E4M3FN values in the byte layout consumed by MLX MXFP8."""
+    maximum = torch.tensor(448.0, device=values.device)
+    clipped = torch.clamp(values, -maximum, maximum)
+    return clipped.to(torch.float8_e4m3fn).view(torch.uint8)
+
+
+def pack_codes(codes, bits, torch):
+    values_per_word = 32 // bits
+    reshaped = codes.reshape(
+        *codes.shape[:-1], codes.shape[-1] // values_per_word, values_per_word
+    ).to(torch.int64)
+    shifts = torch.arange(0, 32, bits, device=codes.device, dtype=torch.int64)
     return torch.sum(reshaped << shifts, dim=-1).to(torch.uint32)
 
 
-def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
+def quantize_matrix(weight, hessian, *, mode, offsets, row_chunk, damp, torch):
     rows, columns = weight.shape
     groups = columns // MXFP4_GROUP_SIZE
     diagonal_mean = torch.diagonal(hessian, dim1=-2, dim2=-1).mean(dim=-1)
@@ -56,10 +66,29 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
     )
     inverse = torch.cholesky_inverse(torch.linalg.cholesky(damped))
     inverse_factor = torch.linalg.cholesky(inverse, upper=True)
-    lut = torch.tensor(
-        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
-        device=weight.device,
-    )
+    if mode == "mxfp4":
+        bits = 4
+        maximum = 6.0
+        encode = e2m1_codes
+        lut = torch.tensor(
+            [
+                0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,
+                -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0,
+            ],
+            device=weight.device,
+        )
+    elif mode == "mxfp8":
+        bits = 8
+        maximum = 448.0
+        encode = e4m3_codes
+        lut = (
+            torch.arange(256, device=weight.device, dtype=torch.int16)
+            .to(torch.uint8)
+            .view(torch.float8_e4m3fn)
+            .float()
+        )
+    else:
+        raise ValueError(f"unsupported MX mode: {mode}")
     offset_tensor = torch.tensor(offsets, device=weight.device, dtype=torch.int32)
     packed_chunks = []
     scale_chunks = []
@@ -69,8 +98,8 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
         row_end = min(rows, row_start + row_chunk)
         original = weight[row_start:row_end].float().reshape(-1, groups, MXFP4_GROUP_SIZE)
         max_abs = original.abs().amax(dim=-1)
-        safe = torch.where(max_abs == 0, 6.0, max_abs)
-        base_exp = torch.round(torch.log2(safe / 6.0)).to(torch.int32)
+        safe = torch.where(max_abs == 0, maximum, max_abs)
+        base_exp = torch.round(torch.log2(safe / maximum)).to(torch.int32)
         base_exp = torch.where(max_abs == 0, 0, base_exp)
         candidate_exp = torch.clamp(base_exp[..., None] + offset_tensor, -127, 127)
         candidate_scale_bytes = (candidate_exp + 127).to(torch.uint8)
@@ -78,7 +107,7 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
         work = original[..., None, :].expand(-1, -1, len(offsets), -1).clone()
         codes = torch.zeros_like(work, dtype=torch.uint8)
         for column in range(MXFP4_GROUP_SIZE):
-            column_codes = e2m1_codes(work[..., column] / candidate_scales, torch)
+            column_codes = encode(work[..., column] / candidate_scales, torch)
             quantized = lut[column_codes.long()] * candidate_scales
             error = (work[..., column] - quantized) / inverse_factor[:, column, column][
                 None, :, None
@@ -95,7 +124,7 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
         zero_index = offsets.index(0)
         rtn_scales = candidate_scale_bytes[..., zero_index]
         decoded_rtn_scales = torch.pow(2.0, rtn_scales.float() - 127.0)
-        rtn_codes = e2m1_codes(original / decoded_rtn_scales[..., None], torch)
+        rtn_codes = encode(original / decoded_rtn_scales[..., None], torch)
         rtn_error = lut[rtn_codes.long()] * decoded_rtn_scales[..., None] - original
         rtn_objective = torch.einsum("ogi,gij,ogj->og", rtn_error, damped, rtn_error)
 
@@ -109,7 +138,7 @@ def quantize_matrix(weight, hessian, *, offsets, row_chunk, damp, torch):
         selected_codes = torch.where(use_rtn[..., None], rtn_codes, best_codes)
         selected_scales = torch.where(use_rtn, rtn_scales, best_scales)
         selected_objective = torch.minimum(rtn_objective, best_objective)
-        packed_chunks.append(pack_codes(selected_codes.reshape(-1, columns), torch).cpu())
+        packed_chunks.append(pack_codes(selected_codes.reshape(-1, columns), bits, torch).cpu())
         scale_chunks.append(selected_scales.cpu())
         totals["rtn"] += rtn_objective.sum().item()
         totals["gptq"] += objective[..., zero_index].sum().item()
@@ -139,6 +168,7 @@ def main() -> None:
     parser.add_argument("--row-chunk", type=int, default=128)
     parser.add_argument("--damp", type=float, default=0.01)
     parser.add_argument("--scale-offsets", default="0,-1,-2,-3,-4,1,2")
+    parser.add_argument("--mode", choices=("mxfp4", "mxfp8"), default="mxfp4")
     args = parser.parse_args()
     if args.output.exists():
         raise FileExistsError(f"refusing to overwrite {args.output}")
@@ -207,6 +237,7 @@ def main() -> None:
         packed, scales, metrics = quantize_matrix(
             module.weight,
             hessians.pop(name),
+            mode=args.mode,
             offsets=offsets,
             row_chunk=args.row_chunk,
             damp=args.damp,
@@ -229,13 +260,16 @@ def main() -> None:
     config = json.loads((source / "config.json").read_text())
     config["quantization"] = {
         "group_size": MXFP4_GROUP_SIZE,
-        "bits": MXFP4_BITS,
-        "mode": "mxfp4",
+        "bits": 4 if args.mode == "mxfp4" else 8,
+        "mode": args.mode,
         "algorithm": "activation_calibrated_block_gptq",
     }
     report = {
-        "algorithm": "activation_calibrated_block_gptq_mxfp4_cuda",
-        "scope": "exact 32x32 Hessian and GPTQ error propagation within each MXFP4 group",
+        "algorithm": f"activation_calibrated_block_gptq_{args.mode}_cuda",
+        "scope": (
+            "exact 32x32 Hessian and GPTQ error propagation within each "
+            f"{args.mode.upper()} group"
+        ),
         "source_model": args.model,
         "source_revision": args.revision,
         "corpus_sha256": hashlib.sha256(args.corpus.read_bytes()).hexdigest(),
@@ -271,7 +305,9 @@ def main() -> None:
             "tokenizer.json",
             "tokenizer_config.json",
             "special_tokens_map.json",
+            "chat_template.jinja",
             "embedding_config.json",
+            "training_report.json",
             "config_sentence_transformers.json",
             "modules.json",
             "modeling_lfm2_bidirectional.py",
@@ -289,7 +325,8 @@ def main() -> None:
         modification_path.write_text(
             (modification_path.read_text() if modification_path.exists() else "")
             + "\nRESMP.DEV activation-calibrated the BF16 weights with block-GPTQ and "
-            "packed eligible linear layers as native group-32 MLX MXFP4. Exact settings "
+            f"packed eligible linear layers as native group-32 MLX {args.mode.upper()}. "
+            "Exact settings "
             "and hashes are recorded in `quantization_report.json`.\n"
         )
         (temporary / "config.json").write_text(json.dumps(config, indent=2) + "\n")

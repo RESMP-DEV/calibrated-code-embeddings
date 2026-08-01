@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "calibrated-code-embeddings"
 version = "0.1.0"
-description = "Train code embedding models and produce calibrated native MLX MXFP4 artifacts"
+description = "Train code embedding models and produce calibrated native MLX MXFP4/MXFP8 artifacts"
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -39,6 +39,8 @@ code-embedding-benchmark-suite = "calibrated_code_embeddings.benchmark_suite:mai
 code-embedding-http-benchmark = "calibrated_code_embeddings.http_benchmark:main"
 code-embedding-manifest = "calibrated_code_embeddings.manifest:main"
 code-embedding-mixed-precision = "calibrated_code_embeddings.mixed_precision:main"
+code-embedding-package-metadata = "calibrated_code_embeddings.package_metadata:main"
+code-embedding-publish-artifacts = "calibrated_code_embeddings.publish_artifacts:main"
 code-embedding-cuda-calibrate = "calibrated_code_embeddings.cuda_calibration:main"
 code-embedding-parity = "calibrated_code_embeddings.parity:main"
 code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
