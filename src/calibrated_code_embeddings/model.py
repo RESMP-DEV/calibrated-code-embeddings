@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -78,21 +79,39 @@ class JinaCodeMLX:
         truncate: int = 8192,
     ) -> EmbeddingBatch:
         mx = self.mx
-        vectors: list[list[float]] = []
+        vectors: list[list[float] | None] = [None] * len(texts)
+        buckets: dict[int, list[tuple[int, list[int]]]] = defaultdict(list)
         token_count = 0
-        for text in texts:
-            prepared = prepare_input(text, input_type)
-            tokens = self.tokenizer.encode(prepared, add_special_tokens=True)
+        for index, text in enumerate(texts):
+            tokens = self.tokenizer.encode(
+                prepare_input(text, input_type), add_special_tokens=True
+            )[:truncate]
             if not tokens:
                 raise ValueError("cannot embed an empty token sequence")
-            tokens = tokens[:truncate]
-            hidden = self.model(mx.array([tokens]))
-            vector = hidden[0, -1].astype(mx.float32)
-            vector = vector / mx.maximum(mx.linalg.norm(vector), 1e-12)
-            mx.eval(vector)
-            vectors.append(vector.tolist())
+            buckets[len(tokens)].append((index, tokens))
             token_count += len(tokens)
-        return EmbeddingBatch(vectors=vectors, token_count=token_count)
+
+        # Qwen2 has no padding-mask argument. Grouping exact token lengths keeps
+        # last-token pooling identical to the canonical one-sequence path.
+        for length, bucket in buckets.items():
+            batch_size = 2 if length > 1024 else 4 if length > 512 else 16
+            for start in range(0, len(bucket), batch_size):
+                batch = bucket[start : start + batch_size]
+                hidden = self.model(mx.array([tokens for _, tokens in batch]))
+                pooled = hidden[:, -1].astype(mx.float32)
+                pooled = pooled / mx.maximum(
+                    mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12
+                )
+                mx.eval(pooled)
+                for (index, _tokens), vector in zip(batch, pooled.tolist(), strict=True):
+                    vectors[index] = vector
+
+        if any(vector is None for vector in vectors):
+            raise RuntimeError("embedding batch was not fully populated")
+        return EmbeddingBatch(
+            vectors=[vector for vector in vectors if vector is not None],
+            token_count=token_count,
+        )
 
 
 class Lfm2CodeMLX:

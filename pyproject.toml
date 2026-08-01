@@ -27,6 +27,12 @@ train = [
   "torch>=2.8",
   "transformers>=5.12",
 ]
+coreml = [
+  "coremltools>=9,<10",
+  "numpy>=2.0",
+  "torch>=2.8",
+  "transformers>=5.12",
+]
 
 [project.scripts]
 code-embedding-corpus = "calibrated_code_embeddings.corpus:main"
@@ -44,6 +50,7 @@ code-embedding-package-metadata = "calibrated_code_embeddings.package_metadata:m
 code-embedding-paired-bootstrap = "calibrated_code_embeddings.paired_bootstrap:main"
 code-embedding-publish-artifacts = "calibrated_code_embeddings.publish_artifacts:main"
 code-embedding-cuda-calibrate = "calibrated_code_embeddings.cuda_calibration:main"
+code-embedding-coreml-export = "calibrated_code_embeddings.coreml_export:main"
 code-embedding-parity = "calibrated_code_embeddings.parity:main"
 code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
 code-embedding-serve = "calibrated_code_embeddings.server:main"

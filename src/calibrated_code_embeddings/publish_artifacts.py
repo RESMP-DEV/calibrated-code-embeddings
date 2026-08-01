@@ -46,6 +46,7 @@ def _card(
     variant: str,
     results: list[tuple[str, dict[str, object]]],
     cuda_result: dict[str, object],
+    bootstrap: dict[str, object],
 ) -> str:
     training = _read(artifact / "training_report.json")
     base_model = str(training["source_model"])
@@ -72,6 +73,12 @@ def _card(
         f"{float(cuda_result['passages_per_second']):.1f} passages/s, and "
         f"{int(cuda['peak_memory_bytes']) / 1_000_000:.1f} MB peak CUDA allocation. "
         "CUDA throughput is reported separately and is not compared directly with Metal."
+    )
+    bootstrap_receipt = (
+        "A paired 10,000-sample bootstrap estimates calibrated MXFP8 minus BF16 MRR at "
+        f"{float(bootstrap['mrr_difference']):+.4f}, with a 95% interval of "
+        f"[{float(bootstrap['difference_ci_95_lower']):+.4f}, "
+        f"{float(bootstrap['difference_ci_95_upper']):+.4f}]."
     )
     receipt_lines = "\n".join(
         f"- `{name}`: {rows_count:,} rows, SHA-256 `{sha}`"
@@ -104,7 +111,7 @@ from transformers import AutoModel, AutoTokenizer
 
 repo = \"RESMP-DEV/{repo_name}\"
 tokenizer = AutoTokenizer.from_pretrained(repo, trust_remote_code=True)
-model = AutoModel.from_pretrained(repo, trust_remote_code=True, torch_dtype=torch.bfloat16)
+model = AutoModel.from_pretrained(repo, trust_remote_code=True, dtype=torch.bfloat16)
 texts = [
     \"query: parse a TypeScript AST\",
     \"passage: export function parse(source: string) {{ ... }}\",
@@ -158,6 +165,9 @@ service baselines, not architecture-matched controls.
 
 {cuda_receipt}
 
+{bootstrap_receipt} A point estimate whose interval crosses zero is not presented as a
+quality win.
+
 ## Usage
 
 {usage}
@@ -171,8 +181,9 @@ training report records the NVIDIA RTX A6000 runtime and validation history.
 
 The corpus combines pinned CodeSearchNet data with pinned permissively licensed code
 repositories. Exact and token 8-gram near-duplicates were removed with test-before-
-validation-before-train precedence. See `training_report.json`, `quantization_report.json`
-when present, `benchmarks/`, and `artifact_manifest.json` for machine-readable evidence.
+validation-before-train precedence. See `corpus_receipt.json`, `source_receipt.json`,
+`training_report.json`, `quantization_report.json` when present, `benchmarks/`, and
+`artifact_manifest.json` for machine-readable evidence.
 
 ## License and attribution
 
@@ -180,17 +191,37 @@ The weights retain the LFM Open License v1.0 in `LICENSE`, including its attribu
 commercial-use conditions. `MODIFICATIONS.md` identifies RESMP.DEV's changes. The
 [training and quantization workbench](https://github.com/RESMP-DEV/calibrated-code-embeddings)
 is separately MIT licensed.
+
+## Citation
+
+```bibtex
+@article{{liquidAI2026Encoders,
+  author = {{Liquid AI}},
+  title = {{LFM2.5-Encoders: Fast at Long Context, Even on CPU}},
+  journal = {{Liquid AI Blog}},
+  year = {{2026}},
+  note = {{www.liquid.ai/blog/lfm2-5-encoders}},
+}}
+```
 """
 
 
-def assemble(artifacts: Path, benchmarks: Path) -> list[Path]:
+def assemble(
+    artifacts: Path,
+    benchmarks: Path,
+    corpus_receipt: Path,
+    source_receipt: Path,
+) -> list[Path]:
     required = {
         "Nomic v1.5 service": benchmarks / "nomic-v1.5-4k.json",
-        "Jina calibrated service": benchmarks / "jina-code-calibrated-4k.json",
+        "Jina calibrated MXFP4": benchmarks / "jina-code-calibrated-4k.json",
     }
     built = []
     for size in ("230M", "350M"):
         cuda_path = benchmarks / f"lfm25-{size.lower()}-bf16-cuda-4k.json"
+        bootstrap_path = (
+            benchmarks / f"lfm25-{size.lower()}-gptq-mxfp8-vs-bf16-bootstrap.json"
+        )
         model_results = {
             f"LFM2.5 {size} BF16": benchmarks / f"lfm25-{size.lower()}-bf16-4k.json",
             f"LFM2.5 {size} calibrated MXFP4": benchmarks
@@ -203,20 +234,24 @@ def assemble(artifacts: Path, benchmarks: Path) -> list[Path]:
             / f"lfm25-{size.lower()}-rtn-mxfp8-4k.json",
         }
         paths = {**model_results, **required}
-        copy_paths = [*paths.values(), cuda_path]
+        copy_paths = [*paths.values(), cuda_path, bootstrap_path]
         missing = [str(path) for path in copy_paths if not path.exists()]
         if missing:
             raise FileNotFoundError("missing final benchmark receipts: " + ", ".join(missing))
         results = [(label, _read(path)) for label, path in paths.items()]
         cuda_result = _read(cuda_path)
+        bootstrap = _read(bootstrap_path)
         for variant in ("BF16", "MXFP4-GPTQ", "MXFP8-GPTQ"):
             artifact = artifacts / f"LFM2.5-Encoder-{size}-Code-{variant}"
+            shutil.copy2(corpus_receipt, artifact / "corpus_receipt.json")
+            shutil.copy2(source_receipt, artifact / "source_receipt.json")
             destination = artifact / "benchmarks"
             destination.mkdir(exist_ok=True)
             for path in copy_paths:
                 shutil.copy2(path, destination / path.name)
             (artifact / "README.md").write_text(
-                _card(artifact, size, variant, results, cuda_result), encoding="utf-8"
+                _card(artifact, size, variant, results, cuda_result, bootstrap),
+                encoding="utf-8",
             )
             built.append(artifact)
     return built
@@ -226,8 +261,15 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", type=Path, default=Path("artifacts"))
     parser.add_argument("--benchmarks", type=Path, required=True)
+    parser.add_argument("--corpus-receipt", type=Path, required=True)
+    parser.add_argument("--source-receipt", type=Path, required=True)
     args = parser.parse_args()
-    for artifact in assemble(args.artifacts, args.benchmarks):
+    for artifact in assemble(
+        args.artifacts,
+        args.benchmarks,
+        args.corpus_receipt,
+        args.source_receipt,
+    ):
         print(artifact)
 
 

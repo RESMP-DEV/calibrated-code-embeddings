@@ -31,3 +31,42 @@ Every candidate must be tested on the same inputs against the native MLX impleme
 
 The 230M iPhone-class path is the first target. A fused kernel is retained only if it
 improves an observed bottleneck without changing the published model semantics.
+
+## Core ML and ANE path
+
+The 230M encoder also has a private, local-only Core ML research path. It uses calibrated
+W8A8 linear quantization because INT8 activations and fixed query/passage shapes are the
+relevant ANE contract. Native MLX MXFP8 packing is not assumed to map directly to ANE
+execution. The export must preserve bidirectional attention, the centered short
+convolution, masked mean pooling, and normalization.
+
+Acceptance requires more than a successful conversion:
+
+- compare embeddings and frozen-set retrieval against the published BF16 oracle;
+- test fixed mobile query and passage shapes separately;
+- run with `CPU_AND_NE`, `CPU_AND_GPU`, and `ALL` compute-unit policies;
+- use Instruments and device power measurements to establish actual ANE placement;
+- reject graph partitions that silently move the dominant encoder blocks back to CPU or
+  GPU.
+
+The Core ML artifact must be labeled independently from native MLX MXFP8 because their
+weight formats, kernels, and numerical behavior are not interchangeable.
+
+FluidAudio's Parakeet deployment is the operational precedent: isolate a fixed-shape
+encoder, select compute units per component, and measure residency and latency. Its own
+M-series results show why placement is empirical: CPU+ANE remains the power-oriented
+default, while CPU+GPU was faster for that encoder. A successful `.mlpackage` conversion
+therefore remains only an intermediate result, not proof of an ANE speedup.
+
+For this code-indexing workload, `ALL` is the default bulk-ingestion policy so Core ML
+may use ANE and GPU partitions together. `CPU_AND_NE` is the low-power/background policy;
+neither is accepted without measured latency, throughput, energy, and compute-plan
+residency. The blanket FP16 conversion currently fails in the late short-convolution
+stack, while an FP32 graph matches PyTorch. See `COREML_LFM_HANDOFF.md` for the bisection
+and the rejected calibrated W8A8 experiment.
+
+The first M4 Max compute plan found no ANE placement: both the correct FP32 control and
+the experimental W8A8 graph ran entirely on GPU under `ALL`; forcing CPU+ANE ran the
+entire graph on CPU. W8A8 matched FP32 GPU latency at roughly 6.36 ms/query but had only
+0.754 sample cosine, so it is rejected. The next iteration must establish a numerically
+safe mixed-precision boundary before additional activation calibration.
