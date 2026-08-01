@@ -51,6 +51,12 @@ code-embedding-cuda-calibrate \
   --output artifacts/LFM2.5-Encoder-230M-Code-MXFP8-GPTQ
 ```
 
+Task-aware mixed precision and DWQ are available through
+`code-embedding-dynamic-dwq`, followed by `code-embedding-dynamic-mx-export`.
+The retrieval objective, held-out checkpoint selection, E8M0 projection gate, and
+measured Apple batch-shape tradeoffs are documented in
+[`docs/DYNAMIC_DWQ.md`](docs/DYNAMIC_DWQ.md).
+
 The CUDA calibrator computes an exact 32-by-32 activation Hessian within each native
 MX group, performs GPTQ error propagation, searches nearby E8M0 scales, and always
 retains native RTN as a per-group fallback. The result remains standard MLX

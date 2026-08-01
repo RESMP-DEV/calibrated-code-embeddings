@@ -1,0 +1,224 @@
+{
+  "artifact_bytes": 281216234,
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v2/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "input_limits": {
+    "max_passage_chars": 4000,
+    "max_query_chars": 1200,
+    "passage_tokens": 2048,
+    "query_tokens": 512
+  },
+  "language_counts": {
+    "c": 95,
+    "cpp": 750,
+    "cuda": 1,
+    "go": 750,
+    "java": 750,
+    "javascript": 750,
+    "php": 750,
+    "python": 750,
+    "ruby": 750,
+    "rust": 750,
+    "shell": 6,
+    "swift": 1,
+    "toml": 129,
+    "typescript": 750,
+    "yaml": 13
+  },
+  "mlx_peak_memory_bytes": 2339065140,
+  "model_path": "artifacts/LFM2.5-Encoder-230M-Code-Dynamic-Affine-DWQ-MLX",
+  "passage_seconds": 551.3970679170452,
+  "passages_per_second": 12.685957918536413,
+  "quantization": {
+    "algorithm": "retrieval_dynamic_quant_projected_dwq",
+    "bits": 4,
+    "group_size": 32,
+    "high_precision": {
+      "bits": 8,
+      "group_size": 32,
+      "layers": [
+        "layers.0.conv.out_proj",
+        "layers.10.self_attn.k_proj",
+        "layers.10.self_attn.out_proj",
+        "layers.10.self_attn.q_proj",
+        "layers.10.self_attn.v_proj",
+        "layers.11.feed_forward.w2",
+        "layers.12.feed_forward.w2",
+        "layers.12.self_attn.k_proj",
+        "layers.12.self_attn.out_proj",
+        "layers.12.self_attn.v_proj",
+        "layers.13.conv.out_proj",
+        "layers.13.feed_forward.w2",
+        "layers.2.feed_forward.w3",
+        "layers.2.self_attn.k_proj",
+        "layers.2.self_attn.out_proj",
+        "layers.2.self_attn.v_proj",
+        "layers.3.conv.out_proj",
+        "layers.3.feed_forward.w3",
+        "layers.4.self_attn.out_proj",
+        "layers.4.self_attn.v_proj",
+        "layers.5.feed_forward.w2",
+        "layers.6.self_attn.out_proj",
+        "layers.6.self_attn.v_proj",
+        "layers.7.conv.out_proj",
+        "layers.7.feed_forward.w1",
+        "layers.7.feed_forward.w3",
+        "layers.8.self_attn.k_proj",
+        "layers.8.self_attn.q_proj",
+        "layers.8.self_attn.v_proj",
+        "layers.9.feed_forward.w2"
+      ],
+      "mode": "affine"
+    },
+    "mode": "affine"
+  },
+  "queries_per_second": 420.5334025924381,
+  "query_seconds": 16.633637082995847,
+  "samples": 6995,
+  "schema_version": 1,
+  "slices": {
+    "all": {
+      "mean_rank": 300.7269478198713,
+      "mrr": 0.39554769375831006,
+      "ndcg_at_10": 0.4228573417055186,
+      "recall_at_1": 0.3209435310936383,
+      "recall_at_10": 0.5368120085775554,
+      "recall_at_5": 0.4734810578984989
+    },
+    "c": {
+      "mean_rank": 12.305263157894737,
+      "mrr": 0.29668454718103354,
+      "ndcg_at_10": 0.34942683092777943,
+      "recall_at_1": 0.14736842105263157,
+      "recall_at_10": 0.5894736842105263,
+      "recall_at_5": 0.4105263157894737,
+      "samples": 95
+    },
+    "cpp": {
+      "mean_rank": 219.32266666666666,
+      "mrr": 0.08925167217024735,
+      "ndcg_at_10": 0.09299417832366662,
+      "recall_at_1": 0.052,
+      "recall_at_10": 0.14133333333333334,
+      "recall_at_5": 0.11466666666666667,
+      "samples": 750
+    },
+    "cuda": {
+      "mean_rank": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 1.0,
+      "recall_at_1": 1.0,
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "samples": 1
+    },
+    "go": {
+      "mean_rank": 12.608,
+      "mrr": 0.6546436347109763,
+      "ndcg_at_10": 0.6857946121289624,
+      "recall_at_1": 0.568,
+      "recall_at_10": 0.8013333333333333,
+      "recall_at_5": 0.76,
+      "samples": 750
+    },
+    "java": {
+      "mean_rank": 33.408,
+      "mrr": 0.4640166730936132,
+      "ndcg_at_10": 0.5063774492148965,
+      "recall_at_1": 0.36,
+      "recall_at_10": 0.6733333333333333,
+      "recall_at_5": 0.5773333333333334,
+      "samples": 750
+    },
+    "javascript": {
+      "mean_rank": 57.45733333333333,
+      "mrr": 0.42154341651469157,
+      "ndcg_at_10": 0.4555623643028551,
+      "recall_at_1": 0.336,
+      "recall_at_10": 0.596,
+      "recall_at_5": 0.5146666666666667,
+      "samples": 750
+    },
+    "php": {
+      "mean_rank": 14.282666666666668,
+      "mrr": 0.6737115466859651,
+      "ndcg_at_10": 0.7098425693491793,
+      "recall_at_1": 0.5813333333333334,
+      "recall_at_10": 0.8413333333333334,
+      "recall_at_5": 0.784,
+      "samples": 750
+    },
+    "python": {
+      "mean_rank": 10.450666666666667,
+      "mrr": 0.8306582180353737,
+      "ndcg_at_10": 0.8466957561959112,
+      "recall_at_1": 0.7893333333333333,
+      "recall_at_10": 0.9066666666666666,
+      "recall_at_5": 0.8706666666666667,
+      "samples": 750
+    },
+    "ruby": {
+      "mean_rank": 21.854666666666667,
+      "mrr": 0.6098930055794014,
+      "ndcg_at_10": 0.6496942538867656,
+      "recall_at_1": 0.5026666666666667,
+      "recall_at_10": 0.796,
+      "recall_at_5": 0.7373333333333333,
+      "samples": 750
+    },
+    "rust": {
+      "mean_rank": 61.94533333333333,
+      "mrr": 0.343499842002362,
+      "ndcg_at_10": 0.38113750210869435,
+      "recall_at_1": 0.24666666666666667,
+      "recall_at_10": 0.5413333333333333,
+      "recall_at_5": 0.44533333333333336,
+      "samples": 750
+    },
+    "shell": {
+      "mean_rank": 1.5,
+      "mrr": 0.75,
+      "ndcg_at_10": 0.8154648767857289,
+      "recall_at_1": 0.5,
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "samples": 6
+    },
+    "swift": {
+      "mean_rank": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 1.0,
+      "recall_at_1": 1.0,
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "samples": 1
+    },
+    "toml": {
+      "mean_rank": 61.093023255813954,
+      "mrr": 0.04544160535369402,
+      "ndcg_at_10": 0.04080422851671489,
+      "recall_at_1": 0.007751937984496124,
+      "recall_at_10": 0.09302325581395349,
+      "recall_at_5": 0.046511627906976744,
+      "samples": 129
+    },
+    "typescript": {
+      "mean_rank": 109.75733333333334,
+      "mrr": 0.25472240029342574,
+      "ndcg_at_10": 0.28347573405274973,
+      "recall_at_1": 0.172,
+      "recall_at_10": 0.41733333333333333,
+      "recall_at_5": 0.32666666666666666,
+      "samples": 750
+    },
+    "yaml": {
+      "mean_rank": 6.538461538461538,
+      "mrr": 0.36397854282469666,
+      "ndcg_at_10": 0.44033632732596756,
+      "recall_at_1": 0.23076923076923078,
+      "recall_at_10": 0.7692307692307693,
+      "recall_at_5": 0.46153846153846156,
+      "samples": 13
+    }
+  }
+}

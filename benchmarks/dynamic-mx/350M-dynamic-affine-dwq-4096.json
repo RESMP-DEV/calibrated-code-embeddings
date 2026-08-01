@@ -1,0 +1,162 @@
+{
+  "artifact_bytes": 390291796,
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v2/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "input_limits": {
+    "max_passage_chars": 4000,
+    "max_query_chars": 1200,
+    "passage_tokens": 384,
+    "query_tokens": 96
+  },
+  "language_counts": {
+    "c": 95,
+    "cpp": 750,
+    "cuda": 1,
+    "go": 750,
+    "java": 750,
+    "javascript": 750,
+    "php": 750,
+    "python": 250
+  },
+  "mlx_peak_memory_bytes": 2444891396,
+  "model_path": "artifacts/LFM2.5-Encoder-350M-Code-Dynamic-Affine-DWQ-MLX",
+  "passage_seconds": 254.27196033392102,
+  "passages_per_second": 16.108736467131312,
+  "quantization": {
+    "algorithm": "retrieval_dynamic_quant_projected_dwq",
+    "bits": 4,
+    "group_size": 32,
+    "high_precision": {
+      "bits": 8,
+      "group_size": 32,
+      "layers": [
+        "layers.0.conv.in_proj",
+        "layers.1.conv.out_proj",
+        "layers.10.feed_forward.w2",
+        "layers.10.self_attn.k_proj",
+        "layers.10.self_attn.out_proj",
+        "layers.10.self_attn.q_proj",
+        "layers.10.self_attn.v_proj",
+        "layers.11.conv.out_proj",
+        "layers.12.feed_forward.w3",
+        "layers.12.self_attn.k_proj",
+        "layers.12.self_attn.out_proj",
+        "layers.12.self_attn.v_proj",
+        "layers.13.feed_forward.w2",
+        "layers.14.self_attn.k_proj",
+        "layers.14.self_attn.out_proj",
+        "layers.14.self_attn.v_proj",
+        "layers.15.conv.out_proj",
+        "layers.15.feed_forward.w2",
+        "layers.2.self_attn.k_proj",
+        "layers.2.self_attn.out_proj",
+        "layers.2.self_attn.v_proj",
+        "layers.4.conv.in_proj",
+        "layers.4.conv.out_proj",
+        "layers.4.feed_forward.w2",
+        "layers.4.feed_forward.w3",
+        "layers.5.self_attn.k_proj",
+        "layers.5.self_attn.out_proj",
+        "layers.5.self_attn.q_proj",
+        "layers.5.self_attn.v_proj",
+        "layers.6.conv.in_proj",
+        "layers.7.conv.in_proj",
+        "layers.7.conv.out_proj",
+        "layers.8.self_attn.k_proj",
+        "layers.8.self_attn.out_proj",
+        "layers.8.self_attn.v_proj",
+        "layers.9.conv.out_proj",
+        "layers.9.feed_forward.w1",
+        "layers.9.feed_forward.w2"
+      ],
+      "mode": "affine"
+    },
+    "mode": "affine"
+  },
+  "queries_per_second": 193.60433941902838,
+  "query_seconds": 21.156550582963973,
+  "samples": 4096,
+  "schema_version": 1,
+  "slices": {
+    "all": {
+      "mean_rank": 181.073974609375,
+      "mrr": 0.40877206150728584,
+      "ndcg_at_10": 0.4356548851198939,
+      "recall_at_1": 0.33642578125,
+      "recall_at_10": 0.547607421875,
+      "recall_at_5": 0.486572265625
+    },
+    "c": {
+      "mean_rank": 21.894736842105264,
+      "mrr": 0.23600863491515875,
+      "ndcg_at_10": 0.2715640874423268,
+      "recall_at_1": 0.1368421052631579,
+      "recall_at_10": 0.45263157894736844,
+      "recall_at_5": 0.3368421052631579,
+      "samples": 95
+    },
+    "cpp": {
+      "mean_rank": 239.21466666666666,
+      "mrr": 0.0703949071659093,
+      "ndcg_at_10": 0.07439522047880136,
+      "recall_at_1": 0.04133333333333333,
+      "recall_at_10": 0.11733333333333333,
+      "recall_at_5": 0.088,
+      "samples": 750
+    },
+    "cuda": {
+      "mean_rank": 1.0,
+      "mrr": 1.0,
+      "ndcg_at_10": 1.0,
+      "recall_at_1": 1.0,
+      "recall_at_10": 1.0,
+      "recall_at_5": 1.0,
+      "samples": 1
+    },
+    "go": {
+      "mean_rank": 13.916,
+      "mrr": 0.6343311688794591,
+      "ndcg_at_10": 0.6655805237066751,
+      "recall_at_1": 0.5493333333333333,
+      "recall_at_10": 0.7853333333333333,
+      "recall_at_5": 0.7293333333333333,
+      "samples": 750
+    },
+    "java": {
+      "mean_rank": 49.25066666666667,
+      "mrr": 0.398580980407852,
+      "ndcg_at_10": 0.43046590683114466,
+      "recall_at_1": 0.30933333333333335,
+      "recall_at_10": 0.5706666666666667,
+      "recall_at_5": 0.4826666666666667,
+      "samples": 750
+    },
+    "javascript": {
+      "mean_rank": 66.172,
+      "mrr": 0.3840341433840341,
+      "ndcg_at_10": 0.4128230652410977,
+      "recall_at_1": 0.304,
+      "recall_at_10": 0.5413333333333333,
+      "recall_at_5": 0.476,
+      "samples": 750
+    },
+    "php": {
+      "mean_rank": 14.228,
+      "mrr": 0.669936429540876,
+      "ndcg_at_10": 0.708896994829232,
+      "recall_at_1": 0.5733333333333334,
+      "recall_at_10": 0.848,
+      "recall_at_5": 0.788,
+      "samples": 750
+    },
+    "python": {
+      "mean_rank": 3.048,
+      "mrr": 0.8783633812567415,
+      "ndcg_at_10": 0.895458765746738,
+      "recall_at_1": 0.844,
+      "recall_at_10": 0.956,
+      "recall_at_5": 0.916,
+      "samples": 250
+    }
+  }
+}

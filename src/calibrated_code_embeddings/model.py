@@ -140,12 +140,26 @@ class Lfm2CodeMLX:
         self.model = build_lfm2_encoder(self.config)
         weights = normalize_lfm2_weights(dict(mx.load(str(model_path / "model.safetensors"))))
         if quantization := self.config.get("quantization"):
+            high_precision = quantization.get("high_precision", {})
+            high_layers = set(high_precision.get("layers", ()))
+
+            def quantize_layer(path, _module):
+                if f"{path}.scales" not in weights:
+                    return False
+                if path in high_layers:
+                    return {
+                        "group_size": high_precision["group_size"],
+                        "bits": high_precision["bits"],
+                        "mode": high_precision["mode"],
+                    }
+                return True
+
             nn.quantize(
                 self.model,
                 group_size=quantization["group_size"],
                 bits=quantization["bits"],
                 mode=quantization["mode"],
-                class_predicate=lambda path, _module: f"{path}.scales" in weights,
+                class_predicate=quantize_layer,
             )
         self.model.load_weights(list(weights.items()), strict=True)
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)

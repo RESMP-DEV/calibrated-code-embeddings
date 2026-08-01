@@ -1,0 +1,103 @@
+{
+  "artifact_bytes": 281216234,
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v2/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "drift": {
+    "passage_mean_cosine_to_bf16": 0.9920235872268677,
+    "passage_minimum_cosine_to_bf16": 0.9820297956466675,
+    "passage_mse_to_bf16": 1.5578840248053893e-05,
+    "query_mean_cosine_to_bf16": 0.9893394112586975,
+    "query_minimum_cosine_to_bf16": 0.9817783236503601,
+    "query_mse_to_bf16": 2.082153150695376e-05,
+    "retrieval_top_10_overlap_with_bf16": 0.8375000000000001
+  },
+  "input_limits": {
+    "max_passage_chars": 4000,
+    "max_query_chars": 1200,
+    "passage_tokens": 384,
+    "query_tokens": 96
+  },
+  "language_counts": {
+    "c": 95,
+    "cpp": 417
+  },
+  "mlx_peak_memory_bytes": 2271927236,
+  "model_path": "artifacts/LFM2.5-Encoder-230M-Code-Dynamic-Affine-DWQ-MLX",
+  "passage_seconds": 6.808756124926731,
+  "passages_per_second": 75.19728869794255,
+  "quantization": {
+    "algorithm": "retrieval_dynamic_quant_projected_dwq",
+    "bits": 4,
+    "group_size": 32,
+    "high_precision": {
+      "bits": 8,
+      "group_size": 32,
+      "layers": [
+        "layers.0.conv.out_proj",
+        "layers.10.self_attn.k_proj",
+        "layers.10.self_attn.out_proj",
+        "layers.10.self_attn.q_proj",
+        "layers.10.self_attn.v_proj",
+        "layers.11.feed_forward.w2",
+        "layers.12.feed_forward.w2",
+        "layers.12.self_attn.k_proj",
+        "layers.12.self_attn.out_proj",
+        "layers.12.self_attn.v_proj",
+        "layers.13.conv.out_proj",
+        "layers.13.feed_forward.w2",
+        "layers.2.feed_forward.w3",
+        "layers.2.self_attn.k_proj",
+        "layers.2.self_attn.out_proj",
+        "layers.2.self_attn.v_proj",
+        "layers.3.conv.out_proj",
+        "layers.3.feed_forward.w3",
+        "layers.4.self_attn.out_proj",
+        "layers.4.self_attn.v_proj",
+        "layers.5.feed_forward.w2",
+        "layers.6.self_attn.out_proj",
+        "layers.6.self_attn.v_proj",
+        "layers.7.conv.out_proj",
+        "layers.7.feed_forward.w1",
+        "layers.7.feed_forward.w3",
+        "layers.8.self_attn.k_proj",
+        "layers.8.self_attn.q_proj",
+        "layers.8.self_attn.v_proj",
+        "layers.9.feed_forward.w2"
+      ],
+      "mode": "affine"
+    },
+    "mode": "affine"
+  },
+  "queries_per_second": 857.3509155050269,
+  "query_seconds": 0.5971883749589324,
+  "samples": 512,
+  "schema_version": 1,
+  "slices": {
+    "all": {
+      "mean_rank": 121.77734375,
+      "mrr": 0.13542494126539903,
+      "ndcg_at_10": 0.14532094421633115,
+      "recall_at_1": 0.083984375,
+      "recall_at_10": 0.224609375,
+      "recall_at_5": 0.16796875
+    },
+    "c": {
+      "mean_rank": 12.705263157894738,
+      "mrr": 0.310114675736445,
+      "ndcg_at_10": 0.3597169366899424,
+      "recall_at_1": 0.18947368421052632,
+      "recall_at_10": 0.5894736842105263,
+      "recall_at_5": 0.4105263157894737,
+      "samples": 95
+    },
+    "cpp": {
+      "mean_rank": 126.21822541966426,
+      "mrr": 0.1122293172766204,
+      "ndcg_at_10": 0.11685904488995526,
+      "recall_at_1": 0.06954436450839328,
+      "recall_at_10": 0.1774580335731415,
+      "recall_at_5": 0.13908872901678657,
+      "samples": 417
+    }
+  }
+}

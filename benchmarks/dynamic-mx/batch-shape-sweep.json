@@ -1,0 +1,365 @@
+{
+  "device": "Device(gpu, 0)",
+  "rows": [
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "median_seconds": 0.005312479508575052,
+      "sequences_per_second": 188.2360201833939,
+      "tokens_per_second": 24094.210583474418
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "median_seconds": 0.008370708033908159,
+      "sequences_per_second": 238.9284146452579,
+      "tokens_per_second": 30582.83707459301
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "median_seconds": 0.015031312475912273,
+      "sequences_per_second": 266.11116004740194,
+      "tokens_per_second": 34062.22848606745
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "median_seconds": 0.02793537493562326,
+      "sequences_per_second": 286.3752506789655,
+      "tokens_per_second": 36656.03208690758
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "median_seconds": 0.05110099952435121,
+      "sequences_per_second": 313.1054215950415,
+      "tokens_per_second": 40077.49396416531
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "median_seconds": 0.011871916998643428,
+      "sequences_per_second": 84.23239482842301,
+      "tokens_per_second": 32345.239614114438
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "median_seconds": 0.021842250076588243,
+      "sequences_per_second": 91.56565797878639,
+      "tokens_per_second": 35161.21266385398
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "median_seconds": 0.040170812513679266,
+      "sequences_per_second": 99.57478451893125,
+      "tokens_per_second": 38236.7172552696
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "median_seconds": 0.07762089552124962,
+      "sequences_per_second": 103.06503095947801,
+      "tokens_per_second": 39576.971888439555
+    },
+    {
+      "size": "230M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "median_seconds": 0.15197562554385513,
+      "sequences_per_second": 105.28004041926401,
+      "tokens_per_second": 40427.53552099738
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "median_seconds": 0.0050106250564567745,
+      "sequences_per_second": 199.5758989612251,
+      "tokens_per_second": 25545.715067036814
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "median_seconds": 0.008636229496914893,
+      "sequences_per_second": 231.58254429371718,
+      "tokens_per_second": 29642.5656695958
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "median_seconds": 0.01547537453006953,
+      "sequences_per_second": 258.4751659630449,
+      "tokens_per_second": 33084.82124326975
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "median_seconds": 0.029416395467706025,
+      "sequences_per_second": 271.9571814562589,
+      "tokens_per_second": 34810.51922640114
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "median_seconds": 0.057171499473042786,
+      "sequences_per_second": 279.8597228946958,
+      "tokens_per_second": 35822.04453052106
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "median_seconds": 0.012411083502229303,
+      "sequences_per_second": 80.573142531865,
+      "tokens_per_second": 30940.086732236163
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "median_seconds": 0.022998646018095315,
+      "sequences_per_second": 86.96164106471319,
+      "tokens_per_second": 33393.270168849864
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "median_seconds": 0.04424256255151704,
+      "sequences_per_second": 90.41067626546969,
+      "tokens_per_second": 34717.699685940366
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "median_seconds": 0.08648858347442001,
+      "sequences_per_second": 92.49775726025264,
+      "tokens_per_second": 35519.138787937016
+    },
+    {
+      "size": "230M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "median_seconds": 0.1721001040423289,
+      "sequences_per_second": 92.96914774708515,
+      "tokens_per_second": 35700.15273488069
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "median_seconds": 0.008318562002386898,
+      "sequences_per_second": 120.21308487128708,
+      "tokens_per_second": 15387.274863524746
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "median_seconds": 0.013538458500988781,
+      "sequences_per_second": 147.7273058711913,
+      "tokens_per_second": 18909.095151512487
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "median_seconds": 0.024256916483864188,
+      "sequences_per_second": 164.9014211126471,
+      "tokens_per_second": 21107.38190241883
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "median_seconds": 0.0470475415349938,
+      "sequences_per_second": 170.0407659781676,
+      "tokens_per_second": 21765.218045205453
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "median_seconds": 0.08719552092952654,
+      "sequences_per_second": 183.49566387626234,
+      "tokens_per_second": 23487.44497616158
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "median_seconds": 0.019294042023830116,
+      "sequences_per_second": 51.82947143812052,
+      "tokens_per_second": 19902.51703223828
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "median_seconds": 0.03605583345051855,
+      "sequences_per_second": 55.46952624863637,
+      "tokens_per_second": 21300.298079476368
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "median_seconds": 0.06802681199042127,
+      "sequences_per_second": 58.80034478998123,
+      "tokens_per_second": 22579.332399352796
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "median_seconds": 0.13196264597354457,
+      "sequences_per_second": 60.62321606982489,
+      "tokens_per_second": 23279.314970812757
+    },
+    {
+      "size": "350M",
+      "variant": "BF16",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "median_seconds": 0.26016110397176817,
+      "sequences_per_second": 61.500354033461775,
+      "tokens_per_second": 23616.13594884932
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "median_seconds": 0.007751478988211602,
+      "sequences_per_second": 129.00763860945676,
+      "tokens_per_second": 16512.977742010466
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "median_seconds": 0.01400760404067114,
+      "sequences_per_second": 142.77959272642138,
+      "tokens_per_second": 18275.787868981937
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "median_seconds": 0.026305354025680572,
+      "sequences_per_second": 152.06029905908144,
+      "tokens_per_second": 19463.718279562425
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "median_seconds": 0.05141272902255878,
+      "sequences_per_second": 155.6034887097663,
+      "tokens_per_second": 19917.246554850088
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "median_seconds": 0.10225681198062375,
+      "sequences_per_second": 156.4687935218612,
+      "tokens_per_second": 20028.005570798232
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "median_seconds": 0.020778395992238075,
+      "sequences_per_second": 48.126910295364354,
+      "tokens_per_second": 18480.733553419912
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "median_seconds": 0.039943791984114796,
+      "sequences_per_second": 50.070358888194136,
+      "tokens_per_second": 19227.017813066548
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "median_seconds": 0.07834658405045047,
+      "sequences_per_second": 51.05519338819216,
+      "tokens_per_second": 19605.194261065786
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "median_seconds": 0.15585579199250787,
+      "sequences_per_second": 51.329500801513795,
+      "tokens_per_second": 19710.528307781296
+    },
+    {
+      "size": "350M",
+      "variant": "Dynamic-MXFP4-MXFP8",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "median_seconds": 0.31385793746449053,
+      "sequences_per_second": 50.9784781269399,
+      "tokens_per_second": 19575.73560074492
+    }
+  ]
+}

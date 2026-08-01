@@ -9,4 +9,5 @@ dist/
 build/
 artifacts/
 data/
-
+benchmarks/**/*.log
+benchmarks/**/*.npz
