@@ -1,0 +1,459 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "mlx_version": "0.32.0",
+    "mlx_core_path": "/private/tmp/mlx-metal-probe.OZZvE0/python/mlx/core.cpython-313-darwin.so",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "device": "Device(gpu, 0)",
+    "device_info": {
+      "device_name": "Apple M4 Max",
+      "max_recommended_working_set_size": 115448725504,
+      "memory_size": 137438953472,
+      "architecture": "applegpu_g16s",
+      "max_buffer_length": 86586540032,
+      "resource_limit": 499000
+    },
+    "platform": "macOS-26.6-arm64-arm-64bit-Mach-O",
+    "libmlx_path": "/private/tmp/mlx-metal-probe.OZZvE0/python/mlx/lib/libmlx.dylib",
+    "libmlx_sha256": "c8b6152f92e5632823bcf0b1548a1a2f389b8debaab4cf81e200ae500fdc0a8d"
+  },
+  "configuration": {
+    "bf16": "artifacts/LFM2.5-Encoder-350M-Code-BF16",
+    "quantized": "artifacts/LFM2.5-Encoder-350M-Code-Dynamic-MXFP4-MXFP8",
+    "warmups": 3,
+    "trials": 9,
+    "scope": "encoder",
+    "kernel_environment": {
+      "MLX_QMM_BK": "32",
+      "MLX_QMM_BM": "64",
+      "MLX_QMM_BN": "32",
+      "MLX_QMM_DIRECT_WEIGHTS": "0",
+      "MLX_QMM_SHAPE_POLICY": "lfm25_350m",
+      "MLX_QMM_WM": "1",
+      "MLX_QMM_WN": "2"
+    }
+  },
+  "mlx_peak_memory_bytes": 2035539050,
+  "rows": [
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "variant": "bf16",
+      "median_seconds": 0.008333166944794357,
+      "samples_seconds": [
+        0.00817183405160904,
+        0.008278541965410113,
+        0.008317832951433957,
+        0.008327333023771644,
+        0.008333166944794357,
+        0.008370917057618499,
+        0.00837987510021776,
+        0.008393959025852382,
+        0.008467125007882714
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "variant": "quantized",
+      "median_seconds": 0.00808354199398309,
+      "samples_seconds": [
+        0.007942458032630384,
+        0.007961750030517578,
+        0.008014083025045693,
+        0.008057249942794442,
+        0.00808354199398309,
+        0.00810387497767806,
+        0.008108790963888168,
+        0.008113375050015748,
+        0.008178667048923671
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "bf16_quantized_cosine": 0.8825794458389282
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "variant": "bf16",
+      "median_seconds": 0.013557791011407971,
+      "samples_seconds": [
+        0.013315459014847875,
+        0.013412625063210726,
+        0.013415582943707705,
+        0.013442166964523494,
+        0.013557791011407971,
+        0.013577750069089234,
+        0.0135902080219239,
+        0.013600250007584691,
+        0.013683458091691136
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "variant": "quantized",
+      "median_seconds": 0.013942291960120201,
+      "samples_seconds": [
+        0.013813208090141416,
+        0.013834292069077492,
+        0.013865208951756358,
+        0.01392404199577868,
+        0.013942291960120201,
+        0.013943208032287657,
+        0.013993834028951824,
+        0.014087458956055343,
+        0.014137667021714151
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "bf16_quantized_cosine": 0.8833010792732239
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "variant": "bf16",
+      "median_seconds": 0.024167041992768645,
+      "samples_seconds": [
+        0.02407662500627339,
+        0.024085417040623724,
+        0.02415975008625537,
+        0.0241665419889614,
+        0.024167041992768645,
+        0.024173167068511248,
+        0.024203458917327225,
+        0.024252959061414003,
+        0.02457154099829495
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "variant": "quantized",
+      "median_seconds": 0.025659709004685283,
+      "samples_seconds": [
+        0.025455625029280782,
+        0.02557870896998793,
+        0.025632541975937784,
+        0.02565787499770522,
+        0.025659709004685283,
+        0.02570033399388194,
+        0.025719958008266985,
+        0.02575725002679974,
+        0.025995958014391363
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "bf16_quantized_cosine": 0.8833438158035278
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "variant": "bf16",
+      "median_seconds": 0.04684429196640849,
+      "samples_seconds": [
+        0.046628582989796996,
+        0.04667662503197789,
+        0.046715375036001205,
+        0.04679904202930629,
+        0.04684429196640849,
+        0.04685895796865225,
+        0.04686066694557667,
+        0.04692558292299509,
+        0.04697691695764661
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "variant": "quantized",
+      "median_seconds": 0.04833733290433884,
+      "samples_seconds": [
+        0.047959249932318926,
+        0.048114625038579106,
+        0.04827558295801282,
+        0.048328874981962144,
+        0.04833733290433884,
+        0.048439583042636514,
+        0.048520457930862904,
+        0.04856100003235042,
+        0.048568708007223904
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "bf16_quantized_cosine": 0.8833268284797668
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "variant": "bf16",
+      "median_seconds": 0.08698237501084805,
+      "samples_seconds": [
+        0.08674791606608778,
+        0.08683737507089972,
+        0.08683983306400478,
+        0.08690625010058284,
+        0.08698237501084805,
+        0.08706125000026077,
+        0.087063750019297,
+        0.08707787492312491,
+        0.08707804209552705
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "variant": "quantized",
+      "median_seconds": 0.09325566596817225,
+      "samples_seconds": [
+        0.09307708404958248,
+        0.09314995806198567,
+        0.09320754103828222,
+        0.0932235000655055,
+        0.09325566596817225,
+        0.09327375004068017,
+        0.0933695409912616,
+        0.09353337506763637,
+        0.09366720798425376
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "bf16_quantized_cosine": 0.8832502961158752
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "variant": "bf16",
+      "median_seconds": 0.01919104205444455,
+      "samples_seconds": [
+        0.019087666063569486,
+        0.01912583305966109,
+        0.019157999893650413,
+        0.019184540957212448,
+        0.01919104205444455,
+        0.019268915988504887,
+        0.01928204100113362,
+        0.019311332958750427,
+        0.019410792039707303
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "variant": "quantized",
+      "median_seconds": 0.02017320808954537,
+      "samples_seconds": [
+        0.02000958297867328,
+        0.020035500056110322,
+        0.020103209069930017,
+        0.020141958026215434,
+        0.02017320808954537,
+        0.020187791902571917,
+        0.020190541981719434,
+        0.02024745789822191,
+        0.020299540949054062
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "bf16_quantized_cosine": 0.8848334550857544
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "variant": "bf16",
+      "median_seconds": 0.03596141596790403,
+      "samples_seconds": [
+        0.03564824990462512,
+        0.035930249956436455,
+        0.035948541946709156,
+        0.035951165948063135,
+        0.03596141596790403,
+        0.03599945793393999,
+        0.03600883297622204,
+        0.036122582969255745,
+        0.0361374169588089
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "variant": "quantized",
+      "median_seconds": 0.03758016705978662,
+      "samples_seconds": [
+        0.037330291932448745,
+        0.03735204099211842,
+        0.03753637499175966,
+        0.03757920803036541,
+        0.03758016705978662,
+        0.037581374985165894,
+        0.037584542063996196,
+        0.0375907919369638,
+        0.037600541952997446
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "bf16_quantized_cosine": 0.8850847482681274
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "variant": "bf16",
+      "median_seconds": 0.06755408307071775,
+      "samples_seconds": [
+        0.06749625003430992,
+        0.06751724996138364,
+        0.06752654095180333,
+        0.06753291701897979,
+        0.06755408307071775,
+        0.06778337492141873,
+        0.06780145806260407,
+        0.0685369580751285,
+        0.06861020799260587
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "variant": "quantized",
+      "median_seconds": 0.07095837499946356,
+      "samples_seconds": [
+        0.07082220807205886,
+        0.07083754194900393,
+        0.07092383306007832,
+        0.07095249998383224,
+        0.07095837499946356,
+        0.07108612498268485,
+        0.07131625001784414,
+        0.07160966598894447,
+        0.07166641694493592
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "bf16_quantized_cosine": 0.8850336074829102
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "variant": "bf16",
+      "median_seconds": 0.13199766702018678,
+      "samples_seconds": [
+        0.13166154199279845,
+        0.13171800004784018,
+        0.13194404204841703,
+        0.13196845795027912,
+        0.13199766702018678,
+        0.13213387492578477,
+        0.1322316670557484,
+        0.13247466704342514,
+        0.13419220806099474
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "variant": "quantized",
+      "median_seconds": 0.13989737501833588,
+      "samples_seconds": [
+        0.13945804198738188,
+        0.139516458963044,
+        0.13964312500320375,
+        0.1398124999832362,
+        0.13989737501833588,
+        0.1401685420423746,
+        0.14055241702590138,
+        0.14072883396875113,
+        0.14090812508948147
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "bf16_quantized_cosine": 0.8850518465042114
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "variant": "bf16",
+      "median_seconds": 0.25941875006537884,
+      "samples_seconds": [
+        0.25879970903042704,
+        0.259027500054799,
+        0.25906133302487433,
+        0.25930204102769494,
+        0.25941875006537884,
+        0.2594198330771178,
+        0.25987987499684095,
+        0.25999641697853804,
+        0.26211191702168435
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "variant": "quantized",
+      "median_seconds": 0.2740411249687895,
+      "samples_seconds": [
+        0.27379875001497567,
+        0.27386691700667143,
+        0.27388600003905594,
+        0.27394029207061976,
+        0.2740411249687895,
+        0.27409770793747157,
+        0.27432054199744016,
+        0.27457566594239324,
+        0.2749001659685746
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "bf16_quantized_cosine": 0.8850498199462891
+    }
+  ]
+}

@@ -338,6 +338,55 @@ Native MLX backend integration remains the acceptance path for the current
 dual-accumulator work because it provides the exact optimized `BlockMMA` loaders,
 JIT specialization, and command-encoder dispatch used by the real simdgroup QMM.
 
+### Rejected direct-register weight decode
+
+The active non-NAX QMM was modified to decode compressed weights directly into
+`BlockMMA` register fragments for `WM=1`, bypassing threadgroup weight storage,
+the barrier, and the reload. Both the naive implementation and an optimized
+version that hoisted E8M0 scales and shared packed FP4 bytes across paired lanes
+were bit-exact against the staged kernel. They were decisively slower: isolated
+FP4 projections regressed by 20-51%, and MXFP8 also regressed end to end. The
+coalesced threadgroup loader is worth more than the removed synchronization on
+this silicon. The `direct-register*.json` receipts retain the negative result.
+
+### Rejected FP4 decode rewrites
+
+A 16-entry constant lookup for E2M1 values and a branchless inline bit
+reconstruction were both bit-exact. The lookup showed small favorable movements
+at a few middle shapes but was thermally unstable at the largest shape; the
+inline reconstruction was neutral to slower. Neither survived the full-encoder
+gate. `mlx-0.32.0-active-fp4-lut-m4.json` is retained as a thermally invalid
+large-shape receipt and must not be used as evidence of a win.
+
+### Calibrated dense cache and shape-aware GEMM
+
+The compressed artifact can now opt into a decoded dense cache with
+`CODE_EMBEDDING_DENSE_CACHE=bfloat16`. The on-disk source remains the calibrated
+mixed MXFP4/MXFP8 model; 92 quantized linears are decoded once at load time.
+This is deliberately a resident-memory-for-throughput trade, not a claim that
+the compressed QMM itself became faster.
+
+Probing MLX 0.32.0 exposed a coarse scheduler boundary: `applegpu_g16s` is
+classified as a medium device, so every regular BF16 GEMM starts from the same
+`BM64/BN64/BK16/WM2/WN2` tile. Round-robin exact-geometry sweeps found large,
+bit-exact isolated improvements from alternate Steel tiles, including 13% for
+`M=128,N=4608,K=1024`, 19% for `M=384,N=3072,K=1024`, and 14% for
+`M=512,N=4608,K=1024`. The opt-in MLX patch
+`mlx-v0.32-lfm25-dense-gemm-policy.patch` adds manual tile probes and the
+`MLX_GEMM_SHAPE_POLICY=lfm25_350m_dense` policy. Unmeasured geometries retain
+the stock scheduler.
+
+An 11-sample, alternating-order full-encoder run placed the cache plus policy
+below the BF16 artifact at all ten measured shapes. Ratios ranged from 0.9472
+at 128-by-1 to 0.9997 at 384-by-8. The latter is statistical parity, so the
+current result is an all-shape point-estimate win, not yet a universal speedup
+claim. Cache output remained aligned with native quantized execution: cosine
+was 0.999885 at 128-by-1 and effectively exact at 384-by-16. The reproducible receipt is
+`benchmarks/metal-tiles/mlx-0.32.0-dense-cache-policy-m4.json`; it pins both MLX
+binary hashes. This result changes the next kernel target: retain compressed
+storage, but make the native QMM approach the tuned dense path without paying
+for a permanent BF16 cache.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is

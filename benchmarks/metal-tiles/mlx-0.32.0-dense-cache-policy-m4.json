@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "status": "provisional_point_estimate",
+  "runtime": {
+    "mlx_version": "0.32.0",
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "libmlx_sha256": "af8478ac06543ed3cffadd471a0283f3d2ab7f5d3a168ee2a57d765251e55a00"
+  },
+  "configuration": {
+    "bf16": "artifacts/LFM2.5-Encoder-350M-Code-BF16",
+    "calibrated_source": "artifacts/LFM2.5-Encoder-350M-Code-Dynamic-MXFP4-MXFP8",
+    "dense_cache_dtype": "bfloat16",
+    "dense_cache_layers": 92,
+    "kernel_environment": {
+      "MLX_GEMM_SHAPE_POLICY": "lfm25_350m_dense"
+    },
+    "warmups": 4,
+    "interleaved_samples_per_variant": 11
+  },
+  "rows": [
+    {"sequence_length": 128, "batch_size": 1, "flattened_rows": 128, "bf16_ms": 8.560375, "cache_stock_ms": 8.476666, "cache_policy_ms": 8.108375, "policy_to_bf16": 0.947199},
+    {"sequence_length": 128, "batch_size": 2, "flattened_rows": 256, "bf16_ms": 13.822208, "cache_stock_ms": 13.716375, "cache_policy_ms": 13.630500, "policy_to_bf16": 0.986130},
+    {"sequence_length": 128, "batch_size": 4, "flattened_rows": 512, "bf16_ms": 24.742625, "cache_stock_ms": 24.756833, "cache_policy_ms": 24.604375, "policy_to_bf16": 0.994412},
+    {"sequence_length": 128, "batch_size": 8, "flattened_rows": 1024, "bf16_ms": 47.502875, "cache_stock_ms": 47.324791, "cache_policy_ms": 46.444750, "policy_to_bf16": 0.977725},
+    {"sequence_length": 128, "batch_size": 16, "flattened_rows": 2048, "bf16_ms": 88.206250, "cache_stock_ms": 88.151875, "cache_policy_ms": 87.866125, "policy_to_bf16": 0.996144},
+    {"sequence_length": 384, "batch_size": 1, "flattened_rows": 384, "bf16_ms": 19.605666, "cache_stock_ms": 19.527916, "cache_policy_ms": 19.394458, "policy_to_bf16": 0.989227},
+    {"sequence_length": 384, "batch_size": 2, "flattened_rows": 768, "bf16_ms": 36.341250, "cache_stock_ms": 36.405708, "cache_policy_ms": 35.815166, "policy_to_bf16": 0.985524},
+    {"sequence_length": 384, "batch_size": 4, "flattened_rows": 1536, "bf16_ms": 68.630500, "cache_stock_ms": 68.530417, "cache_policy_ms": 67.998292, "policy_to_bf16": 0.990788},
+    {"sequence_length": 384, "batch_size": 8, "flattened_rows": 3072, "bf16_ms": 133.659709, "cache_stock_ms": 133.968791, "cache_policy_ms": 133.621542, "policy_to_bf16": 0.999714},
+    {"sequence_length": 384, "batch_size": 16, "flattened_rows": 6144, "bf16_ms": 275.621292, "cache_stock_ms": 268.787625, "cache_policy_ms": 267.902250, "policy_to_bf16": 0.971994}
+  ],
+  "native_quant_cache_parity": [
+    {"sequence_length": 128, "batch_size": 1, "cosine": 0.9998852611, "max_abs": 0.625},
+    {"sequence_length": 384, "batch_size": 16, "cosine": 1.0000267029, "max_abs": 0.0}
+  ],
+  "interpretation": {
+    "all_ten_point_estimates_below_bf16": true,
+    "minimum_margin_is_statistical_parity": true,
+    "claim": "The cache plus policy has an all-shape point-estimate win; repeat-run confidence is still required before claiming a universal speedup."
+  }
+}

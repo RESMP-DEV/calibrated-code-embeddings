@@ -82,6 +82,18 @@ This is a direct MLX OpenAI-compatible embeddings service; LM Studio is not invo
 The native bidirectional LFM2.5 body uses non-causal attention, centered short
 convolutions, attention-mask mean pooling, and L2 normalization.
 
+For bulk ingestion on a memory-rich Mac, a calibrated MXFP4/MXFP8 artifact can
+trade residency for speed by decoding its linears once into a BF16 cache:
+
+```bash
+CODE_EMBEDDING_DENSE_CACHE=bfloat16 \
+MLX_GEMM_SHAPE_POLICY=lfm25_350m_dense \
+code-embedding-serve --port 1235
+```
+
+The GEMM policy requires the separate pinned MLX patch below. It is opt-in and
+specific to the measured 350M projection geometries on `applegpu_g16s`.
+
 See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
 contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal
 kernels. `docs/METAL_KERNEL_LAB.md` records the silicon-probed M4 experiments and
@@ -89,6 +101,8 @@ rejections. The corresponding clean MLX v0.32 patch is
 `patches/mlx-v0.32-active-qmm-native-epilogues.patch`; it adds active simdgroup-QMM
 tile controls, the measured 350M projection-shape policy, and experimental dual
 gate/up SwiGLU and down-plus-residual primitives. Apply it only to the pinned MLX
-v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts.
+v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts. The
+decoded-cache Steel GEMM scheduler is independently packaged as
+`patches/mlx-v0.32-lfm25-dense-gemm-policy.patch`.
 Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
 Open License v1.0 and its attribution and commercial-use conditions.

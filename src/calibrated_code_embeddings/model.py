@@ -164,7 +164,20 @@ class Lfm2CodeMLX:
             )
         self.model.load_weights(list(weights.items()), strict=True)
         self.megakernel_layers = 0
+        self.dense_cache_layers = 0
         megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
+        dense_cache_mode = os.environ.get("CODE_EMBEDDING_DENSE_CACHE")
+        if megakernel_mode and dense_cache_mode:
+            raise ValueError(
+                "CODE_EMBEDDING_MEGAKERNEL and CODE_EMBEDDING_DENSE_CACHE "
+                "cannot be enabled together"
+            )
+        if dense_cache_mode:
+            from .metal_dense_cache import install_calibrated_dense_cache
+
+            self.dense_cache_layers = install_calibrated_dense_cache(
+                self.model, dtype_name=dense_cache_mode
+            )
         if megakernel_mode == "stacked":
             from .metal_megakernel import install_lfm2_stacked_mx_ffns
 

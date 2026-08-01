@@ -47,6 +47,9 @@ PyTorch 2.13.0+cu130 and SDPA. The 230M result was 0.3963 MRR at 755.7 queries/s
 match the Metal quality results. CUDA and Metal throughput are intentionally not compared
 as if they were the same deployment target.
 
+The CUDA 13 runtime above is historical evidence, not an accepted environment
+for new work. New CUDA runs use the pinned CUDA 12.6 wheel with verified `sm_60`.
+
 ## Corpus and calibration receipts
 
 - train: 42,626 rows, SHA-256
