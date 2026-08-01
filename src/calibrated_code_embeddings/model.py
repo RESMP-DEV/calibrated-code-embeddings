@@ -186,17 +186,28 @@ class Lfm2CodeMLX:
                 "CODE_EMBEDDING_METAL4_INT4 are mutually exclusive"
             )
         if metal4_int4_mode:
-            if metal4_int4_mode == "layer":
+            if metal4_int4_mode == "encoder":
+                from .metal4_mpp import install_metal4_int4_encoder
+
+                self.metal4_int4_layers = install_metal4_int4_encoder(
+                    self.model, model_path
+                )
+            elif metal4_int4_mode == "layer":
                 from .metal4_mpp import install_metal4_int4_attention_layers
 
                 self.metal4_int4_layers = install_metal4_int4_attention_layers(
                     self.model, model_path
                 )
-            else:
+            elif metal4_int4_mode in {"1", "ffn"}:
                 from .metal4_mpp import install_metal4_int4_ffns
 
                 self.metal4_int4_layers = install_metal4_int4_ffns(
                     self.model, model_path
+                )
+            else:
+                raise ValueError(
+                    "CODE_EMBEDDING_METAL4_INT4 must be one of encoder, layer, "
+                    "ffn, or 1"
                 )
         if dense_cache_mode:
             from .metal_dense_cache import install_calibrated_dense_cache

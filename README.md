@@ -89,18 +89,22 @@ CUDA_HOME=/usr/local/cuda-12.6 code-embedding-metal-int4-calibrate \
   --output artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G128-GPTQ
 ```
 
-The RTN control is not accepted for production: it loses 2.03% relative MRR on
-4,096 held-out rows. The complete M=64 Metal 4 FFN primitive is 11.43% faster
-than the matched BF16 FFN, but the current one-layer encoder integration is
-5.94% slower because MLX still uses a separate legacy command queue. The
-opt-in `CODE_EMBEDDING_METAL4_INT4=1` wrapper therefore remains a development
-probe, requires the accompanying experimental MLX source changes, and is never
-enabled by default. It dispatches only at exactly 64 flattened rows and falls
-back to dense BF16 elsewhere. `CODE_EMBEDDING_METAL4_INT4=layer` widens the
-probe to fixed B=1..4, L=64 attention+FFN regions; its isolated B=1 layer is
-2.4% faster, but its current full encoder is still 5.63% slower and is likewise
-not a production path. Exact timings, hashes, negative controls, and the pending
-P100 status are in
+The RTN controls are not accepted for production. Quantizing only the
+sensitivity-selected layer 10 loses 2.03% relative MRR; quantizing every FFN at
+group 1024 loses 31.48% relative MRR. The complete M=64 Metal 4 FFN primitive
+is 11.43% faster than its BF16 control, while a one-layer integration remains
+slower end to end because it crosses back to MLX's legacy queue.
+
+`CODE_EMBEDDING_METAL4_INT4=encoder` is the larger research boundary: one MTL4
+command buffer spans all 16 layers plus final RMSNorm. With interleaved gate/up,
+group-1024 scales, and the measured N32 tile, the exact B=1,L=64 whole encoder
+is 1.25% faster than BF16 (paired 95% ratio interval 0.9824-0.9933). It remains
+opt-in and non-production because the current RTN artifact fails retrieval;
+P100 calibration is still required. `CODE_EMBEDDING_METAL4_INT4=1` selects the
+older exact-M=64 FFN probe and `CODE_EMBEDDING_METAL4_INT4=layer` selects the
+fixed B=1..4,L=64 attention+FFN probe. Every path requires the experimental MLX
+source patch and falls back to dense BF16 for unsupported shapes. Exact timings,
+hashes, negative controls, and the pending P100 status are in
 [`docs/METAL_KERNEL_LAB.md`](docs/METAL_KERNEL_LAB.md).
 
 ## Run natively on Apple Silicon
@@ -150,8 +154,9 @@ git apply patches/mlx-metal4-mpp-int4-layer.patch
 ```
 
 It requires macOS 26.4 or newer and is deliberately not part of the default
-runtime because the current whole-encoder acceptance result is slower than
-BF16.
+runtime. The exact-shape full encoder is faster than BF16, but its current RTN
+weights fail held-out retrieval and must be replaced by a P100-calibrated
+payload before production acceptance.
 
 See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
 contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal

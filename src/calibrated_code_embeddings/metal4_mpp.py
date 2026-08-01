@@ -196,3 +196,256 @@ def install_metal4_int4_attention_layers(model, artifact: str | Path) -> int:
     if not installed:
         raise ValueError(f"no attention-layer payload found in {payload_path}")
     return installed
+
+
+class _Metal4RegionIdentity:
+    def __call__(self, values, attention_mask=None, token_mask=None):
+        return values
+
+
+class _Metal4FinalNormIdentity:
+    def __call__(self, values):
+        return values
+
+
+class Metal4Int4Region3:
+    """A fixed LFM2.5 layer region executed in one Metal 4 submission."""
+
+    def __init__(
+        self,
+        layers,
+        packed: dict[str, object],
+        start: int,
+        *,
+        quantize_operators: bool = False,
+        combine_ffn: bool = False,
+        final_norm=None,
+    ) -> None:
+        import mlx.core as mx
+
+        if not hasattr(mx.fast, "metal4_int4_region3"):
+            raise RuntimeError(
+                "CODE_EMBEDDING_METAL4_INT4=region3 requires an MLX build with "
+                "mx.fast.metal4_int4_region3"
+            )
+        self.originals = tuple(layers)
+        self.final_norm = final_norm
+        self.weights = []
+        for offset, layer in enumerate(layers):
+            index = start + offset
+            prefix = f"layers.{index}.feed_forward"
+            if layer.is_attention_layer:
+                operator = layer.self_attn
+                projection = mx.contiguous(
+                    mx.concatenate(
+                        (
+                            operator.q_proj.weight,
+                            operator.k_proj.weight,
+                            operator.v_proj.weight,
+                        ),
+                        axis=0,
+                    ).T
+                )
+                auxiliary_1 = operator.q_layernorm.weight
+                auxiliary_2 = operator.k_layernorm.weight
+                output = mx.contiguous(operator.out_proj.weight.T)
+            else:
+                operator = layer.conv
+                projection = mx.contiguous(operator.in_proj.weight.T)
+                auxiliary_1 = mx.contiguous(operator.conv.weight)
+                # A fixed eleven-entry layer ABI keeps the native primitive
+                # simple; the second auxiliary slot is unused for convolution.
+                auxiliary_2 = auxiliary_1
+                output = mx.contiguous(operator.out_proj.weight.T)
+            gate_packed = mx.contiguous(packed[f"{prefix}.w1.weight.packed_weight"])
+            gate_scales = mx.contiguous(packed[f"{prefix}.w1.weight.scales"])
+            up_packed = mx.contiguous(packed[f"{prefix}.w3.weight.packed_weight"])
+            up_scales = mx.contiguous(packed[f"{prefix}.w3.weight.scales"])
+            if combine_ffn:
+                import numpy as np
+
+                from .metal_int4 import pack_mpp_int4, symmetric_group_int4
+
+                def unpack_nibbles(value):
+                    source = np.asarray(value, dtype=np.uint8)
+                    result = np.empty((source.shape[0], source.shape[1] * 2), dtype=np.uint8)
+                    result[:, 0::2] = source & 0xF
+                    result[:, 1::2] = source >> 4
+                    return result
+
+                gate_nibbles = unpack_nibbles(gate_packed)
+                up_nibbles = unpack_nibbles(up_packed)
+                gate_packed = mx.contiguous(
+                    mx.array(gate_nibbles | (up_nibbles << 4))
+                )
+                gate_scale_values = np.asarray(gate_scales)
+                up_scale_values = np.asarray(up_scales)
+                interleaved_scales = np.empty(
+                    (gate_scale_values.shape[0], gate_scale_values.shape[1] * 2),
+                    dtype=np.float16,
+                )
+                interleaved_scales[:, 0::2] = gate_scale_values
+                interleaved_scales[:, 1::2] = up_scale_values
+                gate_scales = mx.contiguous(mx.array(interleaved_scales))
+            common_tail = (
+                layer.ffn_norm.weight,
+                gate_packed,
+                gate_scales,
+                up_packed,
+                up_scales,
+                mx.contiguous(layer.feed_forward.w2.weight.T),
+            )
+            if quantize_operators:
+                import numpy as np
+
+                from .metal_int4 import pack_mpp_int4, symmetric_group_int4
+
+                def pack_operator(weight):
+                    codes, scales, _ = symmetric_group_int4(
+                        np.asarray(weight.T.astype(mx.float32)), 1024
+                    )
+                    return (
+                        mx.array(pack_mpp_int4(codes)),
+                        mx.array(np.ascontiguousarray(scales.T)),
+                    )
+
+                # projection/output are already transposed into the K-major
+                # BF16 MPP layout; the packer accepts their original N-by-K form.
+                projection_packed, projection_scales = pack_operator(projection)
+                output_packed, output_scales = pack_operator(output)
+                self.weights.extend(
+                    (
+                        layer.operator_norm.weight,
+                        projection_packed,
+                        projection_scales,
+                        auxiliary_1,
+                        auxiliary_2,
+                        output_packed,
+                        output_scales,
+                        *common_tail,
+                    )
+                )
+            else:
+                self.weights.extend(
+                    (
+                        layer.operator_norm.weight,
+                        projection,
+                        auxiliary_1,
+                        auxiliary_2,
+                        output,
+                        *common_tail,
+                    )
+                )
+        if final_norm is not None:
+            self.weights.append(final_norm.weight)
+        self._native = mx.fast.metal4_int4_region3
+        self._gpu = mx.gpu
+        self._bfloat16 = mx.bfloat16
+        mx.eval(*self.weights)
+
+    def __call__(self, values, attention_mask=None, token_mask=None):
+        import mlx.core as mx
+
+        if (
+            values.shape == (1, 64, 1024)
+            and values.dtype == self._bfloat16
+            and token_mask is not None
+            and token_mask.shape == (1, 64)
+        ):
+            return self._native(
+                mx.contiguous(values),
+                mx.contiguous(token_mask.reshape(-1)),
+                self.weights,
+                stream=self._gpu,
+            )
+        for layer in self.originals:
+            values = layer(values, attention_mask, token_mask)
+        if self.final_norm is not None:
+            values = self.final_norm(values)
+        return values
+
+
+def install_metal4_int4_region3(model, artifact: str | Path, start: int = 10) -> int:
+    """Replace the fixed attention-convolution-attention span with one region."""
+    import mlx.core as mx
+
+    layers = model.layers[start : start + 3]
+    if len(layers) != 3 or [layer.is_attention_layer for layer in layers] != [
+        True,
+        False,
+        True,
+    ]:
+        raise ValueError("Metal 4 region3 requires attention-convolution-attention")
+    payload_path = Path(artifact) / "metal_int4.safetensors"
+    if not payload_path.exists():
+        raise FileNotFoundError(f"missing Metal INT4 payload: {payload_path}")
+    packed = dict(mx.load(str(payload_path)))
+    for index in range(start, start + 3):
+        prefix = f"layers.{index}.feed_forward"
+        required = (
+            f"{prefix}.w1.weight.packed_weight",
+            f"{prefix}.w1.weight.scales",
+            f"{prefix}.w3.weight.packed_weight",
+            f"{prefix}.w3.weight.scales",
+        )
+        if not all(name in packed for name in required):
+            raise ValueError(f"incomplete Metal INT4 payload for layer {index}")
+    model.layers[start] = Metal4Int4Region3(layers, packed, start)
+    model.layers[start + 1] = _Metal4RegionIdentity()
+    model.layers[start + 2] = _Metal4RegionIdentity()
+    return 3
+
+
+def install_metal4_int4_encoder(
+    model, artifact: str | Path, *, quantize_operators: bool = False
+) -> int:
+    """Replace all 16 LFM2.5 layers with one fixed-shape Metal 4 region."""
+    import mlx.core as mx
+
+    layers = model.layers[:]
+    expected = [
+        False,
+        False,
+        True,
+        False,
+        False,
+        True,
+        False,
+        False,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+    ]
+    if len(layers) != 16 or [layer.is_attention_layer for layer in layers] != expected:
+        raise ValueError("Metal 4 encoder requires the observed 16-layer LFM2.5 topology")
+    payload_path = Path(artifact) / "metal_int4.safetensors"
+    if not payload_path.exists():
+        raise FileNotFoundError(f"missing Metal INT4 payload: {payload_path}")
+    packed = dict(mx.load(str(payload_path)))
+    for index in range(16):
+        prefix = f"layers.{index}.feed_forward"
+        required = (
+            f"{prefix}.w1.weight.packed_weight",
+            f"{prefix}.w1.weight.scales",
+            f"{prefix}.w3.weight.packed_weight",
+            f"{prefix}.w3.weight.scales",
+        )
+        if not all(name in packed for name in required):
+            raise ValueError(f"incomplete Metal INT4 payload for layer {index}")
+    model.layers[0] = Metal4Int4Region3(
+        layers,
+        packed,
+        0,
+        quantize_operators=quantize_operators,
+        combine_ffn=True,
+        final_norm=model.embedding_norm,
+    )
+    for index in range(1, 16):
+        model.layers[index] = _Metal4RegionIdentity()
+    model.embedding_norm = _Metal4FinalNormIdentity()
+    return 16

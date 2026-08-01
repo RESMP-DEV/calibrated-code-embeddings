@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "status": "kernel_speed_accepted_rtn_artifact_quality_rejected",
+  "system": {
+    "cpu": "Apple M4 Max",
+    "os": "macOS 26.6 (25G70)",
+    "shape": [1, 64, 1024],
+    "encoder_layers": 16,
+    "submission": "one MTL4 command buffer including final embedding RMSNorm"
+  },
+  "artifact": {
+    "path": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant",
+    "quantization": "symmetric signed INT4 RTN fake quantization",
+    "ffn_group_size": 1024,
+    "model_safetensors_sha256": "f44d9d41e080437d0366cc317f73797c97a6765dee2259943beb631897059aef",
+    "metal_int4_safetensors_sha256": "459fec237cd241bd0704464f4469060e8d22ee7b9f2bfe077d23dcc0519bd002",
+    "quality_status": "RTN rejected at 0.280366 MRR; pending P100-calibrated replacement"
+  },
+  "runtime": {
+    "confirmation_libmlx_dylib_sha256": "4f76ca8e5b7c64e54aa8001e1d870cfe91a2f3d55cb2afde26cc889aeeb78ef4",
+    "final_default_libmlx_dylib_sha256": "1f4f2cc0b78f72e0874d5f5a39fe6e17e7bdd492e650f3d898feff02d8a1e1cf",
+    "mlx_metallib_sha256": "f20f234937c76e4fe5f6533cfd25ff9872c3edd55d533cb391a32ce06d3d064e",
+    "operator_mode": "bf16",
+    "combined_gate_up": true,
+    "down_projection": "bf16",
+    "execution_simdgroups": 4
+  },
+  "tile_screen_10x20": {
+    "n32": {
+      "isolated_body_median_paired_ratio": 0.9923763604130842,
+      "isolated_body_bootstrap_95ci": [0.9881382041714395, 0.9939464730263793],
+      "whole_encoder_median_paired_ratio": 0.9915463414768032,
+      "whole_encoder_bootstrap_95ci": [0.9906882381738686, 0.995887898942935]
+    },
+    "n64": {
+      "isolated_body_median_paired_ratio": 0.9995956979850258,
+      "whole_encoder_median_paired_ratio": 1.004967840161184
+    },
+    "n128": {
+      "isolated_body_median_paired_ratio": 1.0595978126940242,
+      "whole_encoder_median_paired_ratio": 1.0522499337630191
+    }
+  },
+  "confirmation_40x20": {
+    "isolated_body": {
+      "dense_median_ms": 5.656026025,
+      "native_median_ms": 5.549228125,
+      "median_paired_ratio": 0.9810505364215379,
+      "paired_ratio_bootstrap_95ci": [0.9753637343190391, 0.9848376270719883]
+    },
+    "whole_encoder": {
+      "dense_median_ms": 5.675647925,
+      "native_median_ms": 5.608211475,
+      "median_paired_ratio": 0.9874963345975278,
+      "paired_ratio_bootstrap_95ci": [0.9824354209964322, 0.9932951814679509]
+    },
+    "parity": {
+      "cosine_similarity": 0.9998202323913574,
+      "maximum_absolute_error": 0.25,
+      "mean_absolute_error": 0.012279418297111988
+    }
+  },
+  "final_default_validation_10x20": {
+    "environment_override": false,
+    "perchannel_gate_tile_n": 32,
+    "isolated_body_median_paired_ratio": 0.9813914023153647,
+    "isolated_body_bootstrap_95ci": [0.9676177469794699, 0.9921911322068815],
+    "whole_encoder_median_paired_ratio": 0.9910722995722917,
+    "whole_encoder_bootstrap_95ci": [0.9828149573544409, 0.9957500848412375]
+  },
+  "existing_runtime_integration": {
+    "environment": "CODE_EMBEDDING_METAL4_INT4=encoder",
+    "installed_layers": 16,
+    "input_shape": [1, 64],
+    "output_shape": [1, 64, 1024],
+    "output_dtype": "bfloat16",
+    "finite": true,
+    "unsupported_shape_fallback": {
+      "input_shape": [1, 63],
+      "exact_match_to_dense": true,
+      "maximum_absolute_error": 0.0
+    }
+  },
+  "cuda_calibration_contract": {
+    "toolkit": "12.6",
+    "cuda_major_must_be_less_than": 13,
+    "pytorch": "2.13.x",
+    "required_compiled_architecture": "sm_60",
+    "required_device": "NVIDIA Tesla P100",
+    "calibration_completed": false
+  },
+  "held_out_quality": {
+    "samples": 4096,
+    "bf16_mrr": 0.40914574007422566,
+    "rtn_g1024_mrr": 0.2803655915964734,
+    "relative_mrr_loss": 0.31475867954158275,
+    "status": "rejected",
+    "receipt": "benchmarks/metal-int4/350M-g1024-full-fakequant-4096.json"
+  },
+  "conclusion": "The exact-shape single-submission Metal 4 encoder is measurably faster than BF16 on M4 Max. The RTN artifact is not accepted until a P100-calibrated payload passes held-out retrieval."
+}

@@ -779,3 +779,44 @@ Cross-vendor RX-to-NVIDIA offload is not automatically beneficial: without
 direct P2P it adds host-staged PCIe copies and synchronization, so an FP64 phase
 must be separable and large enough to amortize transfer. Probe the live topology
 and benchmark the complete pipeline before retaining it.
+
+## Single-submission 16-layer encoder result
+
+The queue-tax hypothesis was confirmed by extending the Metal 4 region across
+all 16 LFM2.5 encoder layers and the final embedding RMSNorm. One MTL4 command
+buffer now owns every intermediate and returns to MLX only after the complete
+body. Operator projections and the down projection remain BF16 MPP operations;
+the two FFN input projections are interleaved into one signed-INT4 matrix and
+one MPP pass, followed by a pointwise SwiGLU kernel. This removes the legacy
+queue crossing between layers and halves the repeated gate/up submissions.
+
+GPU counter sampling identified the original group-128 gate/up projection as
+the dominant stage (about 47% of measured ticks), with the BF16 down projection
+next (about 22%). Combining gate/up reduced the complete body from about 7.1 ms
+to 6.2 ms. Coarsening the FFN scale granularity then reduced MPP passes: group
+256 reached roughly 1.075x whole-encoder BF16, while group 1024 reduced the
+combined gate/up to one pass and reached parity. Quantizing operator projections
+or the down projection remained slower and materially reduced parity, so both
+are rejected.
+
+At group 1024, the decisive silicon variable was output tile width. Randomized
+paired `10 x 20` screening produced whole-encoder ratios of 0.99155 for N32,
+1.00497 for N64, and 1.05225 for N128. The N32 confirmation run used `40 x 20`
+paired trials: the complete fused body measured 5.54923 ms versus 5.65603 ms
+BF16, ratio 0.98105 with 95% bootstrap interval 0.97536-0.98484. The complete
+encoder measured 5.60821 ms versus 5.67565 ms BF16, ratio 0.98750 with interval
+0.98244-0.99330. Output parity was cosine 0.999820, maximum absolute error 0.25,
+and mean absolute error 0.012279. The kernel-level speed claim therefore passes
+for the exact `B=1,L=64,H=1024` shape on M4 Max.
+
+This is not an accepted model artifact. The full-model group-1024 symmetric RTN
+control scored only 0.280366 MRR on the frozen 4,096-pair test against 0.409146
+for BF16, a 31.48% relative loss, and is rejected. Retrieval acceptance requires
+a task-calibrated payload produced on an actual P100 under CUDA 12.6, PyTorch
+2.13.x, and a wheel containing `sm_60`; CUDA 13 and non-P100 calibration devices
+remain hard failures. The runtime path is opt-in as
+`CODE_EMBEDDING_METAL4_INT4=encoder`, falls back for unsupported shapes, and must
+not be advertised as production quality until the held-out retrieval gate passes.
+The machine-readable timing receipt is
+`benchmarks/metal4-mpp-encoder-g1024-n32-20260801.json`; the rejected RTN quality
+receipt is `benchmarks/metal-int4/350M-g1024-full-fakequant-4096.json`.
