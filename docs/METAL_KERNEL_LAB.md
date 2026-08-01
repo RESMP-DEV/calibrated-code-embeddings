@@ -387,6 +387,18 @@ binary hashes. This result changes the next kernel target: retain compressed
 storage, but make the native QMM approach the tuned dense path without paying
 for a permanent BF16 cache.
 
+### Larger QMM M-tile reuse
+
+`BM=128` and `BM=256` active-QMM tiles were probed to reuse each decoded weight
+tile across more activation rows. Across gate and down projections at flattened
+M values 128, 512, 1024, 2048, and 6144, the retained `BM=64` tile remained best
+in 9 of 10 geometry/row groups. A `BM=128/WM=4` down-projection result at M=128
+moved from noise-level in one run to a 17.7% isolated improvement in a hotter
+run, so it is not stable enough to retain. `BM=256` consistently lost occupancy.
+The receipt is `mlx-0.32.0-active-large-bm-reuse-m4.json`. Larger M tiles do not
+solve repeated decode generally; the next true-QMM attempt needs cross-tile or
+cross-projection reuse without multiplying per-thread accumulator pressure.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is
