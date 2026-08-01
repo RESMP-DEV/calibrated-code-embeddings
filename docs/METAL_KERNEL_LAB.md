@@ -474,6 +474,38 @@ The large-batch miss is now narrower and better localized. Further work should
 target inter-tile load/MMA overlap or projection-specific dispatch identity, not
 repeat global tile search or add graph-level casts.
 
+### Paired Metal trace and runtime-coherency finding
+
+The next measurement used one process, loaded both models, warmed both paths,
+and alternated three BF16/QMM blocks separated by 750 ms. Metal System Trace
+showed essentially the same 56 command buffers per evaluation for both paths;
+the remaining difference was GPU service inside recurring projection buffers,
+not excess command-buffer submission. Apple's `Metal GPU Counters` profile was
+rejected by the M4 Max driver, so no occupancy, cache-hit, or bandwidth number
+is inferred from unavailable counters.
+
+This experiment also exposed a runtime-coherency trap. A first paired trace
+measured QMM 5-8% slower. Rebuilding and copying `core`, `libmlx.dylib`, and
+`mlx.metallib` together changed the same retained source to repeatable parity or
+a narrow win. The old metallib was not hashed before replacement, so the exact
+stale component cannot be proven; the evidence supports an incoherent runtime
+or shader-cache artifact rather than a source-level regression. Future kernel
+receipts must fingerprint all three runtime files, not just the Python extension
+and dylib.
+
+With the synchronized runtime, the three 384-by-16 block medians were
+266.86/266.72, 267.80/267.03, and 267.07/266.04 ms for BF16/QMM. The aggregate
+point estimate is 0.9976x BF16 wall latency. Target-process Metal GPU service is
+0.9979x BF16 across the same blocks. This is a measured 0.24% wall-clock win,
+but it is deliberately described as narrow because the shared GPU still had
+WindowServer, Discord, iTerm2, and Node activity.
+
+A same-build follow-up that encoded FP4 signs directly in the reconstructed
+`half2` bit pattern was bit-exact but about 0.4% slower, so the existing vector
+`select` decoder remains retained. Full hashes, block measurements, GPU service,
+command-buffer counts, and profiling limitations are in
+`benchmarks/metal-tiles/mlx-0.32.0-fp16-paired-metal-trace-m4.json`.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is
