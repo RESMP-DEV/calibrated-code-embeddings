@@ -55,6 +55,16 @@ def test_accepts_cuda_12_p100_for_fp64_role():
     assert report["compute_capability"] == [6, 0]
 
 
+def test_p100_lane_rejects_an_ampere_device() -> None:
+    with pytest.raises(RuntimeError, match="select a P100 explicitly"):
+        require_pascal_cuda(
+            fake_torch("12.6", capability=(8, 6)),
+            workload="signed INT4 calibration",
+            require_bf16=False,
+            required_capability=(6, 0),
+        )
+
+
 def test_rejects_cuda_13_even_on_ampere():
     with pytest.raises(RuntimeError, match="CUDA 13 removed Pascal support"):
         require_pascal_cuda(fake_torch("13.1"), workload="calibration", require_bf16=True)

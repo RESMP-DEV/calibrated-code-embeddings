@@ -69,6 +69,32 @@ P100s for separable FP64 optimizer work and a BF16-capable GPU such as the RTX
 The runtime also verifies that the installed wheel actually contains `sm_60`.
 When compiling CUDA extensions, set `CUDA_HOME` to an explicit 12.6 toolkit path.
 
+The experimental Metal 4 signed-INT4 path is separate from native MLX MXFP.
+It currently targets only the layer-10 gate/up pair at group 128 and dispatches
+only below the measured flattened-row crossover:
+
+```bash
+# Quality-only RTN control on the authoritative Mac.
+code-embedding-metal-int4 \
+  --model artifacts/LFM2.5-Encoder-350M-Code-BF16 \
+  --group-size 128 --layer-indices 10 \
+  --output artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G128-FakeQuant
+
+# Task-aware calibration. This refuses anything except a P100, CUDA 12.x,
+# PyTorch 2.13.x, and a wheel with native sm_60 code.
+CUDA_HOME=/usr/local/cuda-12.6 code-embedding-metal-int4-calibrate \
+  --model artifacts/LFM2.5-Encoder-350M-Code-BF16 \
+  --corpus /path/to/corpus-v1/calibration.jsonl \
+  --group-size 128 --layer-indices 10 \
+  --output artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G128-GPTQ
+```
+
+The RTN control is not accepted for production: it loses 2.03% relative MRR on
+4,096 held-out rows. The kernel wins for flattened `M <= 384` and loses from
+`M >= 512`, so the runtime must preserve the BF16 fallback. Exact timings,
+hashes, and the pending P100 status are in
+[`docs/METAL_KERNEL_LAB.md`](docs/METAL_KERNEL_LAB.md).
+
 ## Run natively on Apple Silicon
 
 ```bash

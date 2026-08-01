@@ -18,6 +18,7 @@ def require_pascal_cuda(
     *,
     workload: str,
     require_bf16: bool,
+    required_capability: tuple[int, int] | None = None,
 ) -> dict[str, object]:
     """Validate the shared CUDA 12.6 / PyTorch 2.13 compatibility contract.
 
@@ -58,6 +59,13 @@ def require_pascal_cuda(
     capability = tuple(torch.cuda.get_device_capability(device_index))
     device_name = torch.cuda.get_device_name(device_index)
     bf16_supported = bool(torch.cuda.is_bf16_supported())
+    if required_capability is not None and capability != required_capability:
+        expected = f"sm_{required_capability[0]}{required_capability[1]}"
+        actual = f"sm_{capability[0]}{capability[1]}"
+        raise RuntimeError(
+            f"{workload} requires {expected}, but {device_name} reports {actual}; "
+            "select a P100 explicitly"
+        )
     if require_bf16 and not bf16_supported:
         raise RuntimeError(
             f"{workload} requires native BF16, but {device_name} sm_{capability[0]}"
@@ -73,5 +81,14 @@ def require_pascal_cuda(
         "compute_capability": list(capability),
         "bf16_supported": bf16_supported,
         "compiled_architectures": arch_list,
-        "role": "bf16_compute" if require_bf16 else "fp64_optimizer",
+        "required_compute_capability": (
+            list(required_capability) if required_capability is not None else None
+        ),
+        "role": (
+            "bf16_compute"
+            if require_bf16
+            else "p100_compute"
+            if required_capability == (6, 0)
+            else "fp64_optimizer"
+        ),
     }

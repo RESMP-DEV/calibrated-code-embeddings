@@ -62,6 +62,8 @@ code-embedding-megakernel-benchmark = "calibrated_code_embeddings.megakernel_ben
 code-embedding-metal-tile-benchmark = "calibrated_code_embeddings.metal_tile_benchmark:main"
 code-embedding-metal-dense-cache-benchmark = "calibrated_code_embeddings.metal_dense_cache_benchmark:main"
 code-embedding-metal-tile-search = "calibrated_code_embeddings.metal_tile_search:main"
+code-embedding-metal-int4 = "calibrated_code_embeddings.metal_int4:main"
+code-embedding-metal-int4-calibrate = "calibrated_code_embeddings.metal_int4_calibration:main"
 code-embedding-serve = "calibrated_code_embeddings.server:main"
 
 [tool.hatch.build.targets.wheel]

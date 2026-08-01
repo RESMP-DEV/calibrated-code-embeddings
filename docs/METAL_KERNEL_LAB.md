@@ -575,6 +575,60 @@ Reproducible sources live in `experiments/metal4-mpp/`; the complete contract,
 tile, shape, repeatability, version, and hash receipt is
 `benchmarks/metal-tiles/metal4-mpp-packed-tensor-m4.json`.
 
+### Reopened: grouped signed INT4 gate/up plus SwiGLU
+
+The unscaled conclusion above does not cover a complete FFN block. Metal 4 can
+run two packed signed-INT4 MPP matmuls into cooperative tensors, retain both
+results in registers, apply per-output symmetric scales, evaluate SwiGLU, and
+store once. The retained kernel does exactly that. It uses FP32 cooperative
+accumulators across K groups and converts only the final activation to FP16.
+The installed compiler contract differs from early sample text: cooperative
+tensors expose `is_valid_element`, `get`, `set`, and `get_extent`; neither
+`get_mask` nor `extents()` exists. A cooperative-tensor store also requires the
+source and destination element type to match, so the FP32 accumulator needs an
+explicit cooperative FP16 conversion before store.
+
+At the real 350M geometry `K=1024,N=4608`, group 128 is the current Pareto
+point. A same-turn live curve against MLX BF16 `silu(w1(x))*w3(x)` measured:
+
+| flattened rows | Metal grouped INT4 | MLX BF16 | ratio |
+|---:|---:|---:|---:|
+| 64 | 0.1358 ms | 0.6329 ms | 0.2145x |
+| 128 | 0.2565 ms | 0.6916 ms | 0.3708x |
+| 256 | 0.4771 ms | 0.5612 ms | 0.8501x |
+| 384 | 0.7638 ms | 0.7905 ms | 0.9663x |
+| 512 | 1.2250 ms | 0.9477 ms | 1.2926x |
+| 1024 | 2.5340 ms | 1.6577 ms | 1.5286x |
+| 2048 | 5.3879 ms | 3.0616 ms | 1.7598x |
+| 6144 | 16.9830 ms | 10.2347 ms | 1.6593x |
+
+This is a conditional dispatch result, not a universal INT4 win. The native
+path is retained only for flattened `M <= 384`; BF16 remains the fallback from
+512 rows upward. At 64 and 128 rows the margin is large, while at 384 it is only
+3.4%, so end-to-end integration must include dispatch, tensor binding, and
+batching overhead before accepting the boundary.
+
+Quality is also conditional. Symmetric RTN over all 16 FFN gate/up pairs failed
+badly. On the matched 512-row control, BF16 MRR was 0.102191, all-layer group-32
+was 0.077096, and all-layer group-128 was 0.073518. Retrieval-sensitivity
+narrowing was monotonic but four pairs still reached only 0.092868. The least
+sensitive complete pair, layer 10, is the viable calibration target. Its
+group-128 4,096-row result was 0.400854 MRR versus BF16 0.409146, a 2.03%
+relative loss. Python remained effectively flat, while C++, Java, and
+JavaScript accounted for most of the loss. Mean embedding cosine alone was not
+a sufficient acceptance metric.
+
+`code-embedding-metal-int4` now emits two explicitly different artifacts: a
+dense dequantized checkpoint for honest MLX retrieval testing and a K-major
+two's-complement nibble payload with group-major FP16 scales for MTLTensor. The
+P100-only `code-embedding-metal-int4-calibrate` captures activation Hessians in
+FP16, performs block GPTQ with symmetric scale search, and refuses execution
+unless the live device is exactly `sm_60`, CUDA is below 13, PyTorch is 2.13.x,
+and the wheel contains `sm_60` code. The local compute host remained unreachable
+after Wake-on-LAN, and live Prime inventory contained no P100, so calibrated
+quality is not claimed yet. The complete retained receipt is
+`benchmarks/metal-int4/metal4-mpp-g128-ffn-m4.json`.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is
