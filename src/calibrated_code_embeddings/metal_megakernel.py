@@ -378,6 +378,89 @@ class Mxfp4FusedFfn(Mxfp4FfnMegakernel):
         return output.reshape(values.shape)
 
 
+class MxfpStackedFfn:
+    """One native MLX QMM for compatible gate/up projections, then native down."""
+
+    def __init__(self, feed_forward) -> None:
+        import mlx.core as mx
+
+        w1 = feed_forward.w1
+        w3 = feed_forward.w3
+
+        def signature(layer):
+            return (layer.mode, layer.bits, layer.group_size)
+
+        if signature(w1) != signature(w3) or w1.mode not in {"mxfp4", "mxfp8"}:
+            raise ValueError("stacked gate/up requires matching native MX quantization")
+        if w1.weight.shape != w3.weight.shape:
+            raise ValueError("stacked gate/up requires matching projection shapes")
+        self.mode = w1.mode
+        self.bits = w1.bits
+        self.group_size = w1.group_size
+        self.weight = mx.concatenate((w1.weight, w3.weight), axis=0)
+        self.scales = mx.concatenate((w1.scales, w3.scales), axis=0)
+        self.w2 = feed_forward.w2
+
+    def with_residual(self, values, residual):
+        import mlx.core as mx
+        import mlx.nn as nn
+
+        projected = mx.quantized_matmul(
+            values,
+            self.weight,
+            self.scales,
+            group_size=self.group_size,
+            bits=self.bits,
+            mode=self.mode,
+        )
+        gate, up = mx.split(projected, 2, axis=-1)
+        return residual + self.w2(nn.silu(gate) * up)
+
+
+class MxfpNativeDualFfn:
+    """Native M4 simdgroup gate/up QMM with an in-register SwiGLU epilogue."""
+
+    def __init__(self, feed_forward) -> None:
+        w1 = feed_forward.w1
+        w3 = feed_forward.w3
+        for name, layer in (("w1", w1), ("w3", w3)):
+            if layer.mode not in {"mxfp4", "mxfp8"} or layer.group_size != GROUP_SIZE:
+                raise ValueError(f"{name} is not native group-32 MX quantization")
+            expected_bits = 4 if layer.mode == "mxfp4" else 8
+            if layer.bits != expected_bits:
+                raise ValueError(f"{name} has inconsistent {layer.mode} bit width")
+        if w1.weight.shape[0] != w3.weight.shape[0]:
+            raise ValueError("dual gate/up requires matching output widths")
+        input_width_1 = w1.weight.shape[1] * 32 // w1.bits
+        input_width_3 = w3.weight.shape[1] * 32 // w3.bits
+        if input_width_1 != HIDDEN_SIZE or input_width_3 != HIDDEN_SIZE:
+            raise ValueError("dual gate/up requires the LFM2.5 1024-wide input")
+        self.w1 = w1
+        self.w2 = feed_forward.w2
+        self.w3 = w3
+
+    def with_residual(self, values, residual):
+        import mlx.core as mx
+
+        if not hasattr(mx.fast, "dual_quantized_swiglu"):
+            raise RuntimeError("the native dual-QMM operation is absent from this MLX build")
+        activated = mx.fast.dual_quantized_swiglu(
+            values,
+            self.w1.weight,
+            self.w1.scales,
+            self.w3.weight,
+            self.w3.scales,
+            self.w1.group_size,
+            self.w1.bits,
+            self.w1.mode,
+            self.w3.group_size,
+            self.w3.bits,
+            self.w3.mode,
+            stream=mx.gpu,
+        )
+        return residual + self.w2(activated)
+
+
 def install_lfm2_mxfp4_megakernels(model, *, full: bool = False) -> int:
     """Replace every compatible LFM FFN and return the number installed."""
     installed = 0
@@ -385,6 +468,34 @@ def install_lfm2_mxfp4_megakernels(model, *, full: bool = False) -> int:
     for layer in model.layers:
         try:
             layer.feed_forward = implementation(layer.feed_forward)
+        except (AttributeError, ValueError):
+            continue
+        installed += 1
+    return installed
+
+
+def install_lfm2_stacked_mx_ffns(model) -> int:
+    """Stack compatible gate/up weights into one native MLX quantized dispatch."""
+    installed = 0
+    for layer in model.layers:
+        try:
+            layer.feed_forward = MxfpStackedFfn(layer.feed_forward)
+        except (AttributeError, ValueError):
+            continue
+        installed += 1
+    return installed
+
+
+def install_lfm2_native_dual_mx_ffns(model) -> int:
+    """Install the native M4 dual-projection primitive when the MLX build exposes it."""
+    import mlx.core as mx
+
+    if not hasattr(mx.fast, "dual_quantized_swiglu"):
+        return 0
+    installed = 0
+    for layer in model.layers:
+        try:
+            layer.feed_forward = MxfpNativeDualFfn(layer.feed_forward)
         except (AttributeError, ValueError):
             continue
         installed += 1

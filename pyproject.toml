@@ -20,20 +20,21 @@ mlx = [
   "transformers>=5.0",
   "uvicorn>=0.35",
 ]
-reference = ["torch>=2.8", "transformers>=5.0"]
+reference = ["torch==2.13.0", "transformers>=5.0"]
 data = ["duckdb>=1.4", "huggingface-hub>=1.0", "numpy>=2.0"]
 train = [
   "numpy>=2.0",
   "safetensors>=0.6",
-  "torch>=2.8",
+  "torch==2.13.0",
   "transformers>=5.12",
 ]
 coreml = [
   "coremltools>=9,<10",
   "numpy>=2.0",
-  "torch>=2.8",
+  "torch==2.13.0",
   "transformers>=5.12",
 ]
+kernel = ["optuna>=4.5"]
 
 [project.scripts]
 code-embedding-corpus = "calibrated_code_embeddings.corpus:main"
@@ -58,6 +59,8 @@ code-embedding-rtn = "calibrated_code_embeddings.rtn:main"
 code-embedding-dynamic-dwq = "calibrated_code_embeddings.dynamic_dwq:main"
 code-embedding-dynamic-mx-export = "calibrated_code_embeddings.dynamic_mx_export:main"
 code-embedding-megakernel-benchmark = "calibrated_code_embeddings.megakernel_benchmark:main"
+code-embedding-metal-tile-benchmark = "calibrated_code_embeddings.metal_tile_benchmark:main"
+code-embedding-metal-tile-search = "calibrated_code_embeddings.metal_tile_search:main"
 code-embedding-serve = "calibrated_code_embeddings.server:main"
 
 [tool.hatch.build.targets.wheel]
@@ -72,3 +75,19 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]
+
+[tool.uv]
+environments = [
+  "sys_platform == 'darwin' and platform_machine == 'arm64'",
+  "sys_platform == 'linux' and platform_machine == 'x86_64'",
+]
+
+[[tool.uv.index]]
+name = "pytorch-cu126"
+url = "https://download.pytorch.org/whl/cu126"
+explicit = true
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-cu126", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+]

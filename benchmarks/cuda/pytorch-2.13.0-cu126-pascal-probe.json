@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "observed_at": "2026-08-01",
+  "probe_host": "B550",
+  "wheel": {
+    "package": "torch",
+    "version": "2.13.0+cu126",
+    "index": "https://download.pytorch.org/whl/cu126",
+    "python": "cp313",
+    "wheel_sha256_from_uv_lock": "4198c8d7478ab47ad2569309387d88b21fb553a1cf8ab06260fbd5a6ab9b9712"
+  },
+  "binary": {
+    "path_within_wheel": "torch/lib/libtorch_cuda.so",
+    "size_bytes": 1003519049,
+    "sha256": "66d916674a414a3f8facd58901630be77b82c68a8cdc0175269b624c41bd5310",
+    "embedded_gencode": "-gencode;arch=compute_50,code=sm_50;-gencode;arch=compute_60,code=sm_60;-gencode;arch=compute_70,code=sm_70;-gencode;arch=compute_75,code=sm_75;-gencode;arch=compute_80,code=sm_80;-gencode;arch=compute_86,code=sm_86;-gencode;arch=compute_90,code=sm_90"
+  },
+  "conclusion": "The official PyTorch 2.13 CUDA 12.6 wheel contains native sm_60 code and is eligible for live P100 validation. CUDA 13 remains rejected."
+}

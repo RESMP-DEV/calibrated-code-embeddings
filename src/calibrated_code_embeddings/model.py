@@ -165,7 +165,15 @@ class Lfm2CodeMLX:
         self.model.load_weights(list(weights.items()), strict=True)
         self.megakernel_layers = 0
         megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
-        if megakernel_mode in {"1", "fused", "full"}:
+        if megakernel_mode == "stacked":
+            from .metal_megakernel import install_lfm2_stacked_mx_ffns
+
+            self.megakernel_layers = install_lfm2_stacked_mx_ffns(self.model)
+        elif megakernel_mode == "native-dual":
+            from .metal_megakernel import install_lfm2_native_dual_mx_ffns
+
+            self.megakernel_layers = install_lfm2_native_dual_mx_ffns(self.model)
+        elif megakernel_mode in {"1", "fused", "full"}:
             from .metal_megakernel import install_lfm2_mxfp4_megakernels
 
             self.megakernel_layers = install_lfm2_mxfp4_megakernels(

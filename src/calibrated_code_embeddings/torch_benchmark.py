@@ -13,6 +13,7 @@ import numpy as np
 
 from .benchmark import load_rows
 from .benchmark_suite import artifact_bytes, retrieval_metrics
+from .cuda_compat import require_pascal_cuda
 from .train import encode
 
 
@@ -22,6 +23,9 @@ def run(args: argparse.Namespace) -> dict[str, object]:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable")
+    cuda_environment = require_pascal_cuda(
+        torch, workload="PyTorch BF16 benchmark", require_bf16=True
+    )
     rows = load_rows(args.corpus, args.limit)
     languages = np.asarray([str(row["language"]) for row in rows])
     tokenizer = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
@@ -90,6 +94,7 @@ def run(args: argparse.Namespace) -> dict[str, object]:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "peak_memory_bytes": torch.cuda.max_memory_allocated(),
+            "compatibility": cuda_environment,
         },
         "language_counts": dict(sorted(counts.items())),
         "query_seconds": query_seconds,

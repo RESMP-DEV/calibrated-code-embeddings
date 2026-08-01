@@ -62,6 +62,13 @@ MX group, performs GPTQ error propagation, searches nearby E8M0 scales, and alwa
 retains native RTN as a per-group fallback. The result remains standard MLX
 `mode="mxfp4"` or `mode="mxfp8"`, group size 32, with E2M1 or E4M3 values and E8M0 scales.
 
+CUDA workloads use the Pascal-compatible lock: PyTorch 2.13.0 with CUDA 12.6.
+CUDA 13 is rejected at runtime because it cannot target the P100 (`sm_60`). Use
+P100s for separable FP64 optimizer work and a BF16-capable GPU such as the RTX
+3090 Ti for training, calibration, distillation, and reference benchmarking.
+The runtime also verifies that the installed wheel actually contains `sm_60`.
+When compiling CUDA extensions, set `CUDA_HOME` to an explicit 12.6 toolkit path.
+
 ## Run natively on Apple Silicon
 
 ```bash
@@ -77,5 +84,10 @@ convolutions, attention-mask mean pooling, and L2 normalization.
 
 See `docs/BENCHMARKS.md` for measured results and `docs/PUBLISHING.md` for the artifact
 contract. `docs/METAL_KERNELS.md` defines the measured path toward fused mobile Metal
-kernels. Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
+kernels. `docs/METAL_KERNEL_LAB.md` records the silicon-probed M4 experiments and
+rejections. The corresponding clean MLX v0.32 patch is
+`patches/mlx-v0.32-active-qmm-native-dual.patch`; it adds active simdgroup-QMM tile
+controls and the experimental native dual gate/up SwiGLU primitive. Apply it only to
+the pinned MLX v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts.
+Workbench code is MIT licensed. LFM2.5-derived model weights retain the LFM
 Open License v1.0 and its attribution and commercial-use conditions.

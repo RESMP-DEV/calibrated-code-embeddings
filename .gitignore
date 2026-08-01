@@ -1,4 +1,5 @@
 .sindexer/
+benchmarks/metal-tiles/*.sqlite*
 .venv/
 __pycache__/
 *.py[cod]

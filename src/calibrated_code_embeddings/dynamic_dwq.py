@@ -16,6 +16,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from .cuda_compat import require_pascal_cuda
 from .train import PASSAGE_PREFIX, QUERY_PREFIX, load_rows, mean_pool, tokenize
 
 
@@ -330,6 +331,9 @@ def main() -> None:
         raise FileExistsError(f"refusing to overwrite {args.output}")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required")
+    cuda_environment = require_pascal_cuda(
+        torch, workload="dynamic DWQ training", require_bf16=True
+    )
     torch.manual_seed(args.seed)
     source = Path(args.model).expanduser().resolve()
     rows = load_rows(args.corpus, args.samples)
@@ -446,6 +450,7 @@ def main() -> None:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "peak_memory_bytes": torch.cuda.max_memory_allocated(),
+            "compatibility": cuda_environment,
         },
         "sensitivities": sensitivities,
     }

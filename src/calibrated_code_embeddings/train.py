@@ -14,6 +14,8 @@ import time
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from .cuda_compat import require_pascal_cuda
+
 QUERY_PREFIX = "query: "
 PASSAGE_PREFIX = "passage: "
 
@@ -304,6 +306,9 @@ def main() -> None:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for training")
+    cuda_environment = require_pascal_cuda(
+        torch, workload="encoder training", require_bf16=True
+    )
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     torch.cuda.manual_seed_all(args.seed)
@@ -529,6 +534,7 @@ def main() -> None:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "peak_memory_bytes": torch.cuda.max_memory_allocated(),
+            "compatibility": cuda_environment,
         },
     }
     save_artifact(model, tokenizer, args.output, source, receipt)

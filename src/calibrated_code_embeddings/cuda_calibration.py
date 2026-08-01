@@ -11,6 +11,7 @@ import time
 from pathlib import Path
 
 from .calibration import MXFP4_GROUP_SIZE, calibration_tokens
+from .cuda_compat import require_pascal_cuda
 
 
 def e2m1_codes(values, torch):
@@ -180,6 +181,9 @@ def main() -> None:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is unavailable")
+    cuda_environment = require_pascal_cuda(
+        torch, workload="MX calibration", require_bf16=True
+    )
     requested_model = Path(args.model).expanduser()
     source = (
         requested_model.resolve()
@@ -288,6 +292,7 @@ def main() -> None:
             "device": torch.cuda.get_device_name(),
             "torch": torch.__version__,
             "peak_memory_bytes": torch.cuda.max_memory_allocated(),
+            "compatibility": cuda_environment,
         },
         "layers": layers,
     }

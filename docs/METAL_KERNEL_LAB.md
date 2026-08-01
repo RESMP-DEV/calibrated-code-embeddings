@@ -1,0 +1,310 @@
+# LFM2.5 Metal kernel lab notebook
+
+This is the durable engineering record for making calibrated LFM2.5 encoder
+inference faster than the matched BF16 control on Apple silicon. It records failed
+paths as carefully as retained paths. A microbenchmark is evidence about one
+primitive, not evidence that the full encoder or ingestion workload improved.
+
+## Frozen test context
+
+- Hardware: Apple M4 Max, 40-core GPU, Metal 4.
+- OS and tools: macOS 26.6, Xcode 26.6, Metal compiler 32023.883.
+- Runtime: MLX 0.32.0 and MLX-LM 0.31.3.
+- MLX source oracle: tag `v0.32.0`, commit
+  `7a1d4f5c12ac82f4b4d0a6e71538d89ca0605247`.
+- Device architecture reported live by MLX: `applegpu_g16s`.
+- Important correction: MLX 0.32.0 enables NAX only for generation 17 or newer
+  (`Device::is_nax_available()`); the M4 Max is generation 16. Every accepted M4
+  result must therefore exercise `fp_quantized.h`, not `fp_quantized_nax.h`.
+- Encoder: `LFM2.5-Encoder-230M-Code`, hidden width 1024, FFN width 2560,
+  14 layers.
+- Controls: the immutable BF16 artifact and the retrieval-calibrated dynamic
+  MXFP4/MXFP8 artifact. Pure MXFP4 is useful for isolating kernels but has already
+  failed the retrieval-quality gate and cannot establish a production win.
+
+The ingestion acceptance shapes are sequence lengths 128 and 384 with batches
+1, 2, 4, 8, and 16. Timings must include `mx.eval`, exclude compilation warm-up,
+and report medians from the same process and power state.
+
+Projection and full-encoder measurements must run in separate fresh processes.
+Running the complete projection sweep first raised subsequent encoder medians by
+roughly 2x on this machine. The durable benchmark therefore defaults to
+`--scope encoder`; use a second invocation with `--scope projection` for the
+primitive sweep.
+
+## What MLX 0.32.0 actually dispatches
+
+The following is derived from the live device report and MLX source
+(`device.cpp`, `quantized.cpp`, and `fp_quantized.h`), not API documentation.
+
+1. `QuantizedMatmul::eval_gpu` flattens a row-contiguous non-batched input to
+   `M = x.size() / K`. Encoder batch and token axes therefore become one GEMM M
+   dimension; for sequence 384 and batch 8, `M=3072`.
+2. A device-dependent `vector_limit` selects QMV below the threshold and QMM at
+   or above it.
+3. Transposed, non-batched QMM first enters `qmm_splitk`. Split-K is useful only
+   while the M-by-N tile count is small; otherwise it falls back to ordinary QMM.
+4. On this M4 Max, `is_nax_available()` is false. Transposed MXFP4/MXFP8 QMM
+   therefore uses the simdgroup `fp_qmm_t` / `fp_qmm_t_impl` path.
+5. The shipped active tile is `BM=32`, `BN=32`, `BK=32`, `WM=2`, `WN=2`.
+   Its threadgroup is `32 * WM * WN = 128` threads.
+6. Each threadgroup decodes one weight tile into threadgroup memory and consumes
+   it with `BlockMMA` simdgroup matrix operations.
+7. A different M tile repeats the weight decode. Increasing BM can improve reuse,
+   but only if the corresponding SIMD layout and occupancy remain favorable.
+
+This creates a concrete optimization hypothesis: search BM, BN, BK, WM, and WN
+on the active simdgroup path, then compose the winning QMM schedule with native
+FFN fusion. Reuse and occupancy cannot be inferred from tile area alone.
+
+## Measurements before the MLX source change
+
+The earlier matched 230M shape sweep showed the crossover clearly:
+
+| Shape | BF16 | Dynamic MX | Dynamic/BF16 throughput |
+|---|---:|---:|---:|
+| 128 x 1 | 5.312 ms | 5.011 ms | 1.060x |
+| 128 x 16 | 51.101 ms | 57.171 ms | 0.894x |
+| 384 x 1 | 11.872 ms | 12.411 ms | 0.957x |
+| 384 x 16 | 151.976 ms | 172.100 ms | 0.883x |
+
+Thus quantization is already faster at the smallest query shape, while its
+relative performance worsens as M grows. That contradicts a launch-overhead-only
+explanation and is consistent with repeated tile dequantization or an inferior
+large-M tile schedule.
+
+## Rejected custom kernels
+
+### Literal FFN megakernel
+
+One dispatch performed native MXFP4 decode, `w1`, `w3`, SwiGLU, `w2`, and the
+residual. It retained four tokens of the 2560-wide FFN intermediate in 20 KiB of
+threadgroup memory. At 384 tokens, one FFN took 6.93 ms versus 1.23 ms through
+native MLX. Scalar FP4 decode and scalar multiply-accumulate discarded the
+native matrix path, so eliminated launches could not recover the lost matrix
+throughput.
+
+### Simdgroup-matrix gate/up fusion
+
+A tiled kernel fused `w1`, `w3`, SiLU, and the elementwise product, then retained
+native MLX MXFP4 for `w2`. Across all 14 layers it was 2.1-3.1x slower than native
+MLX. End-to-end cosine was 0.99926-0.99973, so this was a performance rejection,
+not a compilation failure. This prototype also did not use MLX's optimized
+`BlockMMA` and loader implementation, so it does not reject native integration.
+
+## Profiling and toolchain facts
+
+- `mx.metal.start_capture()` successfully produced full BF16 and dynamic-MX
+  `.gputrace` bundles for one 384-by-1 encoder pass.
+- The captures were approximately 867 MiB and 966 MiB. They are intentionally
+  not checked into Git.
+- `xcrun xctrace export --toc` cannot export these GPU captures; it returns
+  `Document Missing Template Error` with exit code 10. They must be inspected in
+  Xcode's GPU debugger.
+- Automated Xcode inspection was attempted, but the local computer-control pipe
+  failed before application startup. This is a tooling limitation, not absence
+  of a valid capture.
+- Xcode can be present while its separately delivered Metal compiler component
+  is absent. The symptom is `cannot execute tool 'metal' due to missing Metal
+  Toolchain` even though `xcrun --find metal` returns a path.
+- The repair on this machine was `xcodebuild -downloadComponent MetalToolchain`,
+  which installed Metal Toolchain 17F109. Verification is
+  `xcrun -sdk macosx metal --version`.
+
+## Acceptance gates for every tile candidate
+
+1. Low-level BF16 versus MXFP4/MXFP8 QMM across the exact LFM projection shapes:
+   1024-to-2560, 2560-to-1024, and 1024-to-1024.
+2. Full 14-layer encoder latency for the frozen shape matrix.
+3. Same-process A/B with compilation warm-up and synchronized `mx.eval`.
+4. Numerical parity against the unmodified MLX quantized path.
+5. Held-out retrieval metrics against BF16; a faster pure-MXFP4 artifact that
+   already failed retrieval remains rejected.
+6. Peak memory and sustained ingestion throughput, not only one hot iteration.
+7. Retain a candidate only if it beats BF16 on the intended ingestion shapes;
+   record shape-specific wins honestly rather than averaging away regressions.
+
+## Experiment log
+
+### Invalidated: BM128 / WM4 NAX QMM
+
+This experiment did not alter the active M4 execution path. Its timing
+differences are retained as a warning about run noise, not as scheduler evidence.
+
+The first MLX source variant changes the transposed NAX QMM tile from
+`BM64/WM2` to `BM128/WM4`, holding `BN64/BK64/WN2` constant. It is designed to
+halve repeated weight-tile dequantization at large M while preserving the
+per-SIMD output tile. It improved the controlled seven-shape geometric-mean
+quantized/BF16 ratio from 1.0791 to 1.0648 and reduced the worst ratio from
+1.1571 to 1.1282. It is a real improvement, but still fails the BF16 gate.
+
+### Invalidated: BM256 / WM8 NAX QMM
+
+This experiment also modified only the inactive NAX source on M4 and is not an
+accepted result.
+
+Doubling M reuse again was not monotonic. It produced a 1.0702 geometric mean
+and 1.1547 worst ratio in the interleaved controlled run. Some narrow-output
+projections improved, while larger threadgroups lost elsewhere. Reuse and
+occupancy must both be search dimensions.
+
+### Invalidated: constrained NAX Optuna search
+
+The original study varied NAX-only environment controls. Because M4 reports
+generation 16, those controls never changed its active kernel. The optimizer
+therefore fitted thermal and run-order noise. Its receipts remain useful only as
+an example of why kernel identity must be proved before black-box optimization.
+
+The manual phase was replaced by a persistent Optuna TPE study over BM, BN, BK,
+WM, and WN. Invalid thread counts, matrix fragment geometry, threadgroup memory,
+and non-integral MXFP4/MXFP8 loader assignments are pruned before dispatch. Each
+trial interleaves BF16 and dynamic-MX encoder passes, records all raw samples,
+minimizes geometric-mean latency ratio, and supplies worst-shape regression as a
+hard feasibility constraint.
+
+The first 18 requested trials yielded 13 completed and five geometry-pruned
+trials. No fixed tile was feasible. The best worst-case tile was
+`BM64/BN128/BK64/WM2/WN8`: worst ratio 1.1267, geometric mean 1.0736. The best
+geometric mean remained `BM128/BN64/BK64/WM4/WN2`: 1.0648 with worst ratio
+1.1282. Even an oracle selecting the best observed tile per shape still lost
+BF16 at 128x4, 128x16, 384x1, 384x4, 384x8, and 384x16. Fixed QMM tiling is
+therefore insufficient by itself.
+
+Optuna is appropriate for the initial conditional discrete search because each
+objective evaluation is far more expensive than fitting the surrogate. BoTorch
+or Ax becomes useful when the search expands to per-shape policies and multiple
+continuous objectives. A CUDA GPU can fit that surrogate, but cannot evaluate a
+Metal objective; M4 silicon remains authoritative.
+
+### Active simdgroup QMM search
+
+The corrected study parameterizes `fp_qmm_t_impl` in `fp_quantized.h` and embeds
+BM, BN, BK, WM, and WN in each JIT kernel name. Eighteen requested Optuna trials
+produced ten completed candidates and eight compile-time geometry prunes. The
+best constrained candidate was `BM64/BN32/BK32/WM1/WN2`; the deliberately large
+`BM128/WM8` control was substantially worse. This is direct evidence that the M4
+path changed, not an inference from an environment variable.
+
+A fresh nine-sample encoder sweep retained `BM64/BN32/BK32/WM1/WN2`. It beat
+BF16 at 128x1 (7.835 versus 8.272 ms), but trailed at the other nine shapes. The
+quantized/BF16 ratios ranged from 1.016 at 128x8 to 1.073 at 384x1. The tile is a
+real improvement over stock quantized scheduling, but it does not pass the
+full-encoder BF16 gate. The raw receipt is
+`benchmarks/metal-tiles/mlx-0.32.0-active-bm64-bn32-wm1-stock-m4.json`.
+
+### Native dual-accumulator simdgroup fusion
+
+A real MLX primitive now stages the activation once, decodes `w1` and `w3` into
+two threadgroup tiles, accumulates both with `BlockMMA`, and applies SwiGLU in
+registers before one store. Isolated gate/up measurements improved by roughly
+4-6% versus two stock 32x32 QMM calls, proving that the fusion can save work.
+
+It did not compose with the tuned active tile. With the tuned ordinary QMM and a
+32x32 fused tile, the full encoder was slower than leaving gate/up unfused.
+Retiling the fused primitive to `BM64/BN32/BK32/WM1/WN2` remained slower: its
+quantized/BF16 ratios were 1.019 at 128x1 and 1.028-1.096 elsewhere. Two decoded
+weight tiles increase threadgroup storage and register pressure enough to erase
+the saved activation load and launch. The receipts ending in
+`native-dual-m4.json` and `native-dual64-m4.json` retain both rejections. The next
+fusion candidate should target a different boundary (notably `w2` plus residual)
+or reduce dual-tile residency rather than merely enlarging BM.
+
+Correctness was checked directly against the unfused quantized model at 128x1,
+128x4, 384x1, and 384x4. Full-encoder cosine was 0.99968-0.99973; the nonzero
+differences come from applying the fused epilogue before BF16 rounding. The
+receipt is `benchmarks/metal-tiles/mlx-0.32.0-native-dual-parity-m4.json`. This
+passes the experimental numerical gate but does not override the performance
+rejection or the still-required held-out retrieval gate.
+
+The exact native source changes are retained as
+`patches/mlx-v0.32-active-qmm-native-dual.patch`. `git apply --check` passes against
+the pinned upstream v0.32.0 commit. The patch intentionally excludes every
+invalidated NAX experiment.
+
+### Stacked native gate/up dispatch
+
+Compatible `w1` and `w3` packed weights and scales were concatenated so native
+MLX QMM could issue one 5120-output projection, split it, apply SwiGLU, and
+retain native quantized `w2`. Twelve of fourteen dynamic-MX FFNs were compatible;
+the other two used different MXFP4/MXFP8 modes for gate and up. Stacked and
+unstacked outputs were bit-identical at 384x4 (`max_abs=0`, `mean_abs=0`).
+
+This did not improve throughput. Representative stock versus stacked quantized
+medians were 4.979 versus 5.013 ms at 128x1, 44.128 versus 44.675 ms at 384x4,
+and 174.253 versus 179.836 ms at 384x16. One larger QMM dispatch does not make
+different N tiles share activation loads; a useful fusion needs a dual-accumulator
+kernel with an actual fused epilogue.
+
+### FP16 weight staging inside NAX
+
+This historical experiment modified an inactive M4 source path and is therefore
+invalidated; the small timing differences below are run noise.
+
+MLX normally decodes MXFP4/MXFP8 weight tiles into threadgroup `bfloat`. Changing
+the `fp_qmm_t_nax` staging type to `half` compiled and ran, but produced no useful
+speedup. Representative stock versus half-stage quantized medians were 4.979
+versus 4.956 ms at 128x1, 44.128 versus 44.535 ms at 384x4, and 174.253 versus
+174.353 ms at 384x16. This path is rejected pending no further work; the tiny
+differences are within run-to-run variation.
+
+### Invalidated custom NAX probe
+
+The NAX JIT preamble and `QuantizedBlockLoader` compiled, and the loader alone
+was bit-exact against `mx.dequantize`. The matrix operation then produced
+nonsensical output. The live `applegpu_g16s` discovery explains the result: this
+M4 does not support the NAX path MLX was asked to execute. The failure does not
+establish a generic `mx.fast.metal_kernel` ABI problem and must not be used to
+reject custom kernels. It does establish a stricter rule: prove the runtime's
+device feature predicate before directly invoking a private Metal primitive.
+
+Native MLX backend integration remains the acceptance path for the current
+dual-accumulator work because it provides the exact optimized `BlockMMA` loaders,
+JIT specialization, and command-encoder dispatch used by the real simdgroup QMM.
+
+## Heterogeneous FP64 side finding
+
+The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is
+physically visible. A real ROCm 7.14 / PyTorch 2.12 matrix benchmark measured the
+RX 5700 at a stable 0.522-0.524 TFLOP/s FP64 for square GEMMs of size 2048, 4096,
+and 6144. Its FP32 result was 4.69-4.91 TFLOP/s in the same harness.
+
+The installed NVIDIA environment is PyTorch 2.13 with CUDA 13 and is excluded
+from new work. NVIDIA's CUDA 13 release notes confirm that offline compilation
+and library support for Pascal was removed at 13.0. The repository now pins
+PyTorch to 2.13.0 from the official CUDA 12.6 index. Direct inspection of the
+official wheel's `libtorch_cuda.so` found explicit
+`compute_60,code=sm_60`; Pascal support is present in the binary, not merely in
+documentation. Every CUDA training, calibration, distillation, and benchmark
+entry point fails closed when `torch.version.cuda >= 13`, the PyTorch version is
+not 2.13.x, or the wheel's compiled architecture list omits `sm_60`.
+The binary hash, wheel hash, size, and embedded gencode string are retained in
+`benchmarks/cuda/pytorch-2.13.0-cu126-pascal-probe.json`.
+
+The dependency audit is not perfectly clean. OSV reports a macOS
+Unicode-normalization sdist-packaging issue in setuptools 81, while PyTorch
+2.13.0 requires setuptools below 82. The repository does not build untrusted
+source distributions. This is an explicit compatibility waiver, not a claim
+that no advisory exists. The PyTorch advisory present in 2.12.1 is removed while
+retaining CUDA 12.6 and Pascal code.
+
+The target split is deliberate:
+
+- P100 (`sm_60`) owns coarse, separable FP64 surrogate/optimizer stages under
+  CUDA 12.6. It is accepted by the compatibility probe when BF16 is not needed.
+- RTX 3090 Ti owns BF16 model execution and CUDA kernel work. A P100 is rejected
+  for these stages because it does not report native BF16 support.
+- `CUDA_HOME` must point at an explicit 12.6 toolkit when compiling extensions;
+  never rely on `/usr/local/cuda`. Live B550 has `/usr/local/cuda-12.6` as well
+  as the incompatible default CUDA 13.1 toolkit. A remembered P100 installation
+  at `/usr/local/cuda-12.8` must be rebuilt or explicitly treated as a separate
+  supported 12.x lane before use.
+
+At the latest probe B550 exposed only one RTX 3090 Ti, while the `gpu` host timed
+out during SSH banner exchange, so no P100 execution claim is made yet. When the
+P100s become visible, record `nvidia-smi`, compute capability, PyTorch/CUDA
+versions, and a complete FP64 objective fit before accepting the lane.
+
+Cross-vendor RX-to-NVIDIA offload is not automatically beneficial: without
+direct P2P it adds host-staged PCIe copies and synchronization, so an FP64 phase
+must be separable and large enough to amortize transfer. Probe the live topology
+and benchmark the complete pipeline before retaining it.

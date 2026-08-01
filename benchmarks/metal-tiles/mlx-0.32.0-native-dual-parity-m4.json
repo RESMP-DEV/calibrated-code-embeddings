@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s",
+    "mlx_core_sha256": "154604fe1b3ab197916b7ec0eb9fef4542fe75d6ce6e08de6c7e03583d270f41",
+    "libmlx_sha256": "6ccdd2cafb7611574ffa26bbe7a26f6d4951b0a43cb463fd805eaa43046bee15"
+  },
+  "control": "stock quantized MLX",
+  "candidate": "native-dual",
+  "rows": [
+    {"sequence_length": 128, "batch_size": 1, "max_abs": 0.75, "mean_abs": 0.029643625020980835, "cosine": 0.9996845126152039},
+    {"sequence_length": 128, "batch_size": 4, "max_abs": 0.875, "mean_abs": 0.02717040665447712, "cosine": 0.9997254014015198},
+    {"sequence_length": 384, "batch_size": 1, "max_abs": 0.359375, "mean_abs": 0.02976739965379238, "cosine": 0.9996834397315979},
+    {"sequence_length": 384, "batch_size": 4, "max_abs": 0.4375, "mean_abs": 0.027332989498972893, "cosine": 0.9997081160545349}
+  ]
+}

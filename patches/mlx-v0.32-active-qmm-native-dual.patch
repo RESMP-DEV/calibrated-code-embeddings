@@ -1,0 +1,512 @@
+diff --git a/mlx/backend/metal/kernels/fp_quantized.h b/mlx/backend/metal/kernels/fp_quantized.h
+index 5dd81b4..96c0974 100644
+--- a/mlx/backend/metal/kernels/fp_quantized.h
++++ b/mlx/backend/metal/kernels/fp_quantized.h
+@@ -744,6 +744,110 @@ METAL_FUNC void fp_qvm_impl(
+   }
+ }
+ 
++template <
++    typename T,
++    const int group_size_1,
++    const int bits_1,
++    const int group_size_3,
++    const int bits_3,
++    const bool aligned_N,
++    const int BM = 32,
++    const int BK = 32,
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2>
++[[kernel]] void fp_dual_qmm_t_swiglu(
++    const device uint32_t* w1,
++    const device uint8_t* scales1,
++    const device uint32_t* w3,
++    const device uint8_t* scales3,
++    const device T* x,
++    device T* y,
++    const constant int& K,
++    const constant int& N,
++    const constant int& M,
++    uint3 tid [[threadgroup_position_in_grid]],
++    uint lid [[thread_index_in_threadgroup]],
++    uint simd_gid [[simdgroup_index_in_threadgroup]],
++    uint simd_lid [[thread_index_in_simdgroup]]) {
++  constexpr int tgp_size = WM * WN * SIMD_SIZE;
++  constexpr int pack_factor_1 = get_pack_factor<8, bits_1>();
++  constexpr int pack_factor_3 = get_pack_factor<8, bits_3>();
++  constexpr int bytes_per_pack = get_bytes_per_pack();
++  constexpr int BK_padded = BK + 16 / sizeof(T);
++
++  threadgroup T Xs[BM * BK_padded];
++  threadgroup T Ws1[BN * BK_padded];
++  threadgroup T Ws3[BN * BK_padded];
++
++  using mma_t = mlx::steel::BlockMMA<
++      T, T, BM, BN, BK, WM, WN, false, true, BK_padded, BK_padded>;
++  using loader_x_t =
++      mlx::steel::BlockLoader<T, BM, BK, BK_padded, 1, tgp_size>;
++  using loader_1_t = QuantizedBlockLoader<
++      T, BN, BK, BK_padded, 1, tgp_size, group_size_1, bits_1>;
++  using loader_3_t = QuantizedBlockLoader<
++      T, BN, BK, BK_padded, 1, tgp_size, group_size_3, bits_3>;
++
++  const int K_w1 = K * bytes_per_pack / pack_factor_1;
++  const int K_w3 = K * bytes_per_pack / pack_factor_3;
++  const int K_g1 = K / group_size_1;
++  const int K_g3 = K / group_size_3;
++  const int y_row = tid.y * BM;
++  const int y_col = tid.x * BN;
++  const short num_els = min(BM, M - y_row);
++  const short num_outs = min(BN, N - y_col);
++
++  auto wl1 = (const device uint8_t*)w1 + y_col * K_w1;
++  auto wl3 = (const device uint8_t*)w3 + y_col * K_w3;
++  scales1 += y_col * K_g1;
++  scales3 += y_col * K_g3;
++  x += y_row * static_cast<int64_t>(K);
++  y += y_row * static_cast<int64_t>(N) + y_col;
++
++  loader_x_t loader_x(x, K, Xs, simd_gid, simd_lid);
++  loader_1_t loader1(wl1, scales1, K, Ws1, simd_gid, simd_lid);
++  loader_3_t loader3(wl3, scales3, K, Ws3, simd_gid, simd_lid);
++  mma_t gate(simd_gid, simd_lid);
++  mma_t up(simd_gid, simd_lid);
++
++  for (int k = 0; k < K; k += BK) {
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (num_els < BM) {
++      loader_x.load_safe(short2(BK, num_els));
++    } else {
++      loader_x.load_unsafe();
++    }
++    if (!aligned_N && num_outs < BN) {
++      loader1.load_safe(short2(BK, num_outs));
++      loader3.load_safe(short2(BK, num_outs));
++    } else {
++      loader1.load_unsafe();
++      loader3.load_unsafe();
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    gate.mma(Xs, Ws1);
++    up.mma(Xs, Ws3);
++    loader_x.next();
++    loader1.next();
++    loader3.next();
++  }
++
++  STEEL_PRAGMA_UNROLL
++  for (short i = 0; i < decltype(gate.Ctile)::kElemsPerTile; ++i) {
++    float value = float(gate.Ctile.elems()[i]);
++    gate.Ctile.elems()[i] =
++        T(value / (1.0f + metal::exp(-value)) * float(up.Ctile.elems()[i]));
++  }
++
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (num_els < BM || num_outs < BN) {
++    gate.store_result_safe(y, N, short2(num_outs, num_els));
++  } else {
++    gate.store_result(y, N);
++  }
++}
++
+ template <
+     typename T,
+     const int group_size,
+@@ -751,7 +855,9 @@ template <
+     const bool aligned_N,
+     const int BM = 32,
+     const int BK = 32,
+-    const int BN = 32>
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2>
+ METAL_FUNC void fp_qmm_t_impl(
+     const device uint32_t* w,
+     const device uint8_t* scales,
+@@ -772,8 +878,6 @@ METAL_FUNC void fp_qmm_t_impl(
+ 
+   (void)lid;
+ 
+-  constexpr int WM = 2;
+-  constexpr int WN = 2;
+   constexpr int pack_factor = get_pack_factor<8, bits>();
+   constexpr int bytes_per_pack = get_bytes_per_pack();
+ 
+@@ -1362,7 +1466,9 @@ template <
+     const bool batched,
+     const int BM = 32,
+     const int BK = 32,
+-    const int BN = 32>
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2>
+ [[kernel]] void fp_qmm_t(
+     const device uint32_t* w,
+     const device uint8_t* scales,
+@@ -1405,7 +1511,7 @@ template <
+         s_strides,
+         tid);
+   }
+-  fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN>(
++  fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN, WM, WN>(
+       w, scales, x, y, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
+ }
+ 
+diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
+index 62d4871..3dba94e 100644
+--- a/mlx/backend/metal/quantized.cpp
++++ b/mlx/backend/metal/quantized.cpp
+@@ -805,16 +805,17 @@ void qmm(
+ 
+   int B = out.size() / M / N;
+ 
+-  int wm = 2;
+-  int wn = 2;
+-  int bm = 32;
+-  int bn = 32;
++  int wm = env::get_var("MLX_QMM_WM", 2);
++  int wn = env::get_var("MLX_QMM_WN", 2);
++  int bm = env::get_var("MLX_QMM_BM", 32);
++  int bn = env::get_var("MLX_QMM_BN", 32);
++  int bk = env::get_var("MLX_QMM_BK", 32);
+   MTL::Size group_dims(32, wn, wm);
+   MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);
+ 
+   std::string kname;
+   kname.reserve(64);
+-  bool aligned = N % 32 == 0;
++  bool aligned = N % bn == 0;
+   bool batched = B > 1;
+   std::string type_string = get_type_string(x.dtype());
+   concatenate(
+@@ -825,6 +826,16 @@ void qmm(
+       group_size,
+       "_b_",
+       bits,
++      "_bm_",
++      bm,
++      "_bn_",
++      bn,
++      "_bk_",
++      bk,
++      "_wm_",
++      wm,
++      "_wn_",
++      wn,
+       transpose ? (aligned ? "_alN_true" : "_alN_false") : "",
+       batched ? "_batch_1" : "_batch_0");
+   std::string template_def;
+@@ -839,7 +850,12 @@ void qmm(
+         group_size,
+         bits,
+         aligned,
+-        batched);
++        batched,
++        bm,
++        bk,
++        bn,
++        wm,
++        wn);
+   } else {
+     kernel = get_quantized_kernel_wrapped(
+         d, kname, "qmm_n", mode, type_string, group_size, bits, batched);
+@@ -1552,6 +1568,85 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
+   return;
+ }
+ 
++void fast::DualQuantizedSwiGLU::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& s = stream();
++  auto& d = metal::device(s.device);
++  auto& out = outputs[0];
++  out.set_data(allocator::malloc(out.nbytes()));
++
++  array x = ensure_row_contiguous_matrix(inputs[0], d, s);
++  array w1 = ensure_row_contiguous_matrix(inputs[1], d, s);
++  array scales1 = ensure_row_contiguous_matrix(inputs[2], d, s);
++  array w3 = ensure_row_contiguous_matrix(inputs[3], d, s);
++  array scales3 = ensure_row_contiguous_matrix(inputs[4], d, s);
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = out.shape(-1);
++
++  int bm = env::get_var("MLX_DUAL_QMM_BM", 32);
++  int bn = env::get_var("MLX_DUAL_QMM_BN", 32);
++  int bk = env::get_var("MLX_DUAL_QMM_BK", 32);
++  int wm = env::get_var("MLX_DUAL_QMM_WM", 2);
++  int wn = env::get_var("MLX_DUAL_QMM_WN", 2);
++  bool aligned = N % bn == 0;
++  if (K % bk != 0 || !aligned) {
++    throw std::runtime_error(
++        "DualQuantizedSwiGLU requires aligned Metal matrices");
++  }
++
++  std::string kname;
++  concatenate(
++      kname,
++      "fp_dual_qmm_t_swiglu_",
++      get_type_string(x.dtype()),
++      "_gs1_", group_size1(),
++      "_b1_", bits1(),
++      "_gs3_", group_size3(),
++      "_b3_", bits3());
++  concatenate(
++      kname,
++      "_bm_", bm,
++      "_bn_", bn,
++      "_bk_", bk,
++      "_wm_", wm,
++      "_wn_", wn);
++  auto template_def = get_template_definition(
++      kname,
++      "fp_dual_qmm_t_swiglu",
++      get_type_string(x.dtype()),
++      group_size1(),
++      bits1(),
++      group_size3(),
++      bits3(),
++      aligned,
++      bm,
++      bk,
++      bn,
++      wm,
++      wn);
++  auto kernel = get_quantized_kernel(
++      d, kname, template_def, quantization_mode_to_string(mode1()));
++
++  auto& compute_encoder = metal::get_command_encoder(s);
++  compute_encoder.set_compute_pipeline_state(kernel);
++  int c = 0;
++  compute_encoder.set_input_array(w1, c++);
++  compute_encoder.set_input_array(scales1, c++);
++  compute_encoder.set_input_array(w3, c++);
++  compute_encoder.set_input_array(scales3, c++);
++  compute_encoder.set_input_array(x, c++);
++  compute_encoder.set_output_array(out, c++);
++  compute_encoder.set_bytes(K, c++);
++  compute_encoder.set_bytes(N, c++);
++  compute_encoder.set_bytes(M, c++);
++
++  MTL::Size group_dims(32, wn, wm);
++  MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, 1);
++  compute_encoder.dispatch_threadgroups(grid_dims, group_dims);
++}
++
+ void GatherQMM::eval_gpu(const std::vector<array>& inputs, array& out) {
+   auto& s = stream();
+   auto& d = metal::device(s.device);
+diff --git a/mlx/fast.cpp b/mlx/fast.cpp
+index a668fe9..e3cb03b 100644
+--- a/mlx/fast.cpp
++++ b/mlx/fast.cpp
+@@ -10,6 +10,67 @@
+ 
+ namespace mlx::core::fast {
+ 
++array dual_quantized_swiglu(
++    const array& x,
++    const array& w1,
++    const array& scales1,
++    const array& w3,
++    const array& scales3,
++    int group_size1,
++    int bits1,
++    const std::string& mode1,
++    int group_size3,
++    int bits3,
++    const std::string& mode3,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  auto qmode1 = string_to_quantization_mode(mode1);
++  auto qmode3 = string_to_quantization_mode(mode3);
++  if ((qmode1 != QuantizationMode::Mxfp4 &&
++       qmode1 != QuantizationMode::Mxfp8) ||
++      (qmode3 != QuantizationMode::Mxfp4 &&
++       qmode3 != QuantizationMode::Mxfp8)) {
++    throw std::invalid_argument(
++        "[dual_quantized_swiglu] only MXFP4 and MXFP8 are supported");
++  }
++  if (x.ndim() < 2 || w1.ndim() != 2 || w3.ndim() != 2 ||
++      w1.shape(0) != w3.shape(0)) {
++    throw std::invalid_argument("[dual_quantized_swiglu] incompatible matrix shapes");
++  }
++  int K = x.shape(-1);
++  int N = w1.shape(0);
++  if (K % 64 != 0 || N % 64 != 0 ||
++      w1.shape(1) * 32 / bits1 != K || w3.shape(1) * 32 / bits3 != K) {
++    throw std::invalid_argument(
++        "[dual_quantized_swiglu] requires aligned transposed MX matrices");
++  }
++
++  auto fallback = [=](const std::vector<array>& inputs) {
++    auto gate = quantized_matmul(
++        inputs[0], inputs[1], inputs[2], std::nullopt, true,
++        group_size1, bits1, mode1, s);
++    auto up = quantized_matmul(
++        inputs[0], inputs[3], inputs[4], std::nullopt, true,
++        group_size3, bits3, mode3, s);
++    gate = multiply(gate, sigmoid(gate, s), s);
++    return std::vector<array>{multiply(gate, up, s)};
++  };
++
++  std::vector<array> inputs{x, w1, scales1, w3, scales3};
++  if (s.device != Device::gpu) {
++    return fallback(inputs)[0];
++  }
++  auto shape = x.shape();
++  shape.back() = N;
++  return array(
++      std::move(shape),
++      x.dtype(),
++      std::make_shared<DualQuantizedSwiGLU>(
++          s, fallback, group_size1, bits1, qmode1,
++          group_size3, bits3, qmode3),
++      std::move(inputs));
++}
++
+ std::vector<array> Custom::vjp(
+     const std::vector<array>& primals,
+     const std::vector<array>& cotangents,
+@@ -955,4 +1016,11 @@ bool ConvertFP8::is_equivalent(const Primitive& other) const {
+   return to_fp8_ == a_other.to_fp8_;
+ }
+ 
++bool DualQuantizedSwiGLU::is_equivalent(const Primitive& other) const {
++  const auto& value = static_cast<const DualQuantizedSwiGLU&>(other);
++  return group_size1_ == value.group_size1_ && bits1_ == value.bits1_ &&
++      mode1_ == value.mode1_ && group_size3_ == value.group_size3_ &&
++      bits3_ == value.bits3_ && mode3_ == value.mode3_;
++}
++
+ } // namespace mlx::core::fast
+diff --git a/mlx/fast.h b/mlx/fast.h
+index 934fadc..03904cc 100644
+--- a/mlx/fast.h
++++ b/mlx/fast.h
+@@ -55,6 +55,20 @@ MLX_API array scaled_dot_product_attention(
+     const std::optional<array>& sinks = {},
+     StreamOrDevice s = {});
+ 
++MLX_API array dual_quantized_swiglu(
++    const array& x,
++    const array& w1,
++    const array& scales1,
++    const array& w3,
++    const array& scales3,
++    int group_size1,
++    int bits1,
++    const std::string& mode1,
++    int group_size3,
++    int bits3,
++    const std::string& mode3,
++    StreamOrDevice s = {});
++
+ using TemplateArg = std::variant<int, bool, Dtype>;
+ using ScalarArg = std::variant<bool, int, float>;
+ 
+diff --git a/mlx/fast_primitives.h b/mlx/fast_primitives.h
+index 0d2f861..513dfa8 100644
+--- a/mlx/fast_primitives.h
++++ b/mlx/fast_primitives.h
+@@ -429,4 +429,71 @@ class CustomKernel : public Primitive {
+   CompileOptions::Data compile_options_;
+ };
+ 
++class DualQuantizedSwiGLU : public Custom {
++ public:
++  DualQuantizedSwiGLU(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback,
++      int group_size1,
++      int bits1,
++      QuantizationMode mode1,
++      int group_size3,
++      int bits3,
++      QuantizationMode mode3)
++      : Custom(stream, std::move(fallback)),
++        group_size1_(group_size1),
++        bits1_(bits1),
++        mode1_(mode1),
++        group_size3_(group_size3),
++        bits3_(bits3),
++        mode3_(mode3) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error("DualQuantizedSwiGLU only runs on GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(DualQuantizedSwiGLU)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(
++        nullptr,
++        group_size1_,
++        bits1_,
++        mode1_,
++        group_size3_,
++        bits3_,
++        mode3_);
++  }
++
++  int group_size1() const {
++    return group_size1_;
++  }
++  int bits1() const {
++    return bits1_;
++  }
++  QuantizationMode mode1() const {
++    return mode1_;
++  }
++  int group_size3() const {
++    return group_size3_;
++  }
++  int bits3() const {
++    return bits3_;
++  }
++  QuantizationMode mode3() const {
++    return mode3_;
++  }
++
++ private:
++  int group_size1_;
++  int bits1_;
++  QuantizationMode mode1_;
++  int group_size3_;
++  int bits3_;
++  QuantizationMode mode3_;
++};
++
+ } // namespace mlx::core::fast
+diff --git a/python/src/fast.cpp b/python/src/fast.cpp
+index cd30b0b..769342e 100644
+--- a/python/src/fast.cpp
++++ b/python/src/fast.cpp
+@@ -333,6 +333,23 @@ void init_fast(nb::module_& parent_module) {
+             out = mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, mask="causal")
+       )pbdoc");
+ 
++  m.def(
++      "dual_quantized_swiglu",
++      &mx::fast::dual_quantized_swiglu,
++      "x"_a,
++      "w1"_a,
++      "scales1"_a,
++      "w3"_a,
++      "scales3"_a,
++      "group_size1"_a,
++      "bits1"_a,
++      "mode1"_a,
++      "group_size3"_a,
++      "bits3"_a,
++      "mode3"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none());
++
+   m.def(
+       "metal_kernel",
+       [](const std::string& name,
