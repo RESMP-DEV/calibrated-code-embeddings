@@ -399,6 +399,42 @@ The receipt is `mlx-0.32.0-active-large-bm-reuse-m4.json`. Larger M tiles do not
 solve repeated decode generally; the next true-QMM attempt needs cross-tile or
 cross-projection reuse without multiplying per-thread accumulator pressure.
 
+### Native FP16 QMM and endpoint-fence elimination
+
+Casting the quantized model with `model.set_dtype(mx.float16)` leaves its packed
+MXFP4/MXFP8 weights and E8M0 scales intact while moving the residual graph and
+active QMM arithmetic to FP16. It is therefore a true compressed-QMM path, not
+the decoded dense cache. A projection-geometry sweep required a separate
+`MLX_QMM_SHAPE_POLICY=lfm25_350m_fp16`; reusing the BF16-oriented policy lost as
+much as 5.5% at a measured large shape.
+
+The most useful lower-level finding was in the aligned transposed-QMM loop. The
+stock loop fences threadgroup memory before the first cooperative load and again
+after the last MMA, even though no earlier MMA can race with the first load and
+the final accumulator is already register-resident. A compile-time kernel variant
+removes only those two endpoint barriers while retaining both fences between K
+tiles. Same-process alternating A/B measurement found the trimmed kernel 1.0-4.3%
+faster than the otherwise identical FP16-QMM path over eight encoder shapes. The
+outputs were bit-exact at the largest `384 x 16` shape (`max_abs=0`). It moved the
+`384 x 8` point estimate from 1.0052x to 0.9786x BF16 latency in the controlled
+A/B run. At `384 x 16`, it improved 1.0397x to 1.0224x but did not beat BF16.
+
+This experiment also established several rejection boundaries:
+
+- optimizing a single named 1024-by-1024 MXFP4 projection overfit a dispatch key
+  shared by convolution and attention layers and regressed the full encoder;
+- one global QMM tile was inferior to projection-aware scheduling at every large
+  shape tested;
+- BF16 graph boundaries around FP16 QMM inserted 184 casts and erased the gain;
+- stacked gate/up, residual fusion, a one-buffer dual loader, direct-register
+  decode, and direct E8M0 half construction were neutral or slower;
+- an FP4 constant lookup helped only the 3,072-row case and is selected there
+  only by the FP16 policy; forcing it at 6,144 rows regressed.
+
+The large-batch miss is now narrower and better localized. Further work should
+target inter-tile load/MMA overlap or projection-specific dispatch identity, not
+repeat global tile search or add graph-level casts.
+
 ## Heterogeneous FP64 side finding
 
 The live B550 box currently exposes an RX 5700 and RTX 3090 Ti; no P100 is

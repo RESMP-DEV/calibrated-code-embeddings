@@ -82,6 +82,19 @@ This is a direct MLX OpenAI-compatible embeddings service; LM Studio is not invo
 The native bidirectional LFM2.5 body uses non-causal attention, centered short
 convolutions, attention-mask mean pooling, and L2 normalization.
 
+The patched MLX 0.32 compressed-QMM path can keep the calibrated MXFP4/MXFP8
+weights packed while running the encoder graph and QMM accumulators in FP16:
+
+```bash
+CODE_EMBEDDING_QMM_DTYPE=float16 \
+MLX_QMM_SHAPE_POLICY=lfm25_350m_fp16 \
+code-embedding-serve --port 1235
+```
+
+This is distinct from the dense cache below: weights remain compressed and are
+decoded inside the active Metal QMM. The policy is M4 Max-specific and requires
+`patches/mlx-v0.32-active-qmm-native-epilogues.patch`.
+
 For bulk ingestion on a memory-rich Mac, a calibrated MXFP4/MXFP8 artifact can
 trade residency for speed by decoding its linears once into a BF16 cache:
 
@@ -100,7 +113,8 @@ kernels. `docs/METAL_KERNEL_LAB.md` records the silicon-probed M4 experiments an
 rejections. The corresponding clean MLX v0.32 patch is
 `patches/mlx-v0.32-active-qmm-native-epilogues.patch`; it adds active simdgroup-QMM
 tile controls, the measured 350M projection-shape policy, and experimental dual
-gate/up SwiGLU and down-plus-residual primitives. Apply it only to the pinned MLX
+gate/up SwiGLU and down-plus-residual primitives. It also includes the measured
+FP16 projection policy and the bit-exact endpoint-barrier elimination. Apply it only to the pinned MLX
 v0.32 source and retain the `libmlx.dylib` hash in benchmark receipts. The
 decoded-cache Steel GEMM scheduler is independently packaged as
 `patches/mlx-v0.32-lfm25-dense-gemm-policy.patch`.

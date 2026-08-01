@@ -49,6 +49,7 @@ def timed_tiles(
     reference_module,
     candidate_module,
     values,
+    candidate_values,
     tiles: tuple[Tile, ...],
     mx,
     *,
@@ -66,13 +67,13 @@ def timed_tiles(
         for index, tile in enumerate(tiles):
             os.environ.update(tile.environment())
             operations = (
-                ("bf16", reference_module),
-                ("quantized", candidate_module),
+                ("bf16", reference_module, values),
+                ("quantized", candidate_module, candidate_values),
             )
             if (warmup + index) % 2:
                 operations = tuple(reversed(operations))
-            for variant, module in operations:
-                outputs[variant] = module(values)
+            for variant, module, inputs in operations:
+                outputs[variant] = module(inputs)
                 mx.eval(outputs[variant])
 
     randomizer = random.Random(seed)
@@ -83,14 +84,14 @@ def timed_tiles(
             name = tile_name(tile)
             os.environ.update(tile.environment())
             operations = (
-                ("bf16", reference_module),
-                ("quantized", candidate_module),
+                ("bf16", reference_module, values),
+                ("quantized", candidate_module, candidate_values),
             )
             if (trial + index) % 2:
                 operations = tuple(reversed(operations))
-            for variant, module in operations:
+            for variant, module, inputs in operations:
                 started = time.perf_counter()
-                outputs[variant] = module(values)
+                outputs[variant] = module(inputs)
                 mx.eval(outputs[variant])
                 samples[name][variant].append(time.perf_counter() - started)
 
@@ -116,6 +117,9 @@ def main() -> None:
     parser.add_argument("--tile", action="append", type=parse_tile, dest="tiles")
     parser.add_argument("--warmups", type=int, default=3)
     parser.add_argument("--trials", type=int, default=9)
+    parser.add_argument(
+        "--quantized-dtype", choices=("bfloat16", "float16"), default="bfloat16"
+    )
     args = parser.parse_args()
 
     import mlx.core as mx
@@ -125,6 +129,10 @@ def main() -> None:
     tiles = tuple(args.tiles or DEFAULT_TILES)
     bf16 = load_mlx_embedding_model(args.bf16)
     quantized = load_mlx_embedding_model(args.quantized)
+    quantized_dtype = getattr(mx, args.quantized_dtype)
+    if quantized_dtype != mx.bfloat16:
+        quantized.model.set_dtype(quantized_dtype)
+        mx.eval(quantized.model.parameters())
     bf16_modules = dict(bf16.model.named_modules())
     quantized_modules = dict(quantized.model.named_modules())
     projection_names = tuple(item for item in args.projections.split(",") if item)
@@ -138,10 +146,12 @@ def main() -> None:
         output_width = int(reference_module.weight.shape[0])
         for row_count in parse_ints(args.rows):
             values = mx.random.normal((row_count, input_width)).astype(mx.bfloat16)
+            candidate_values = values.astype(quantized_dtype)
             tile_measurements, outputs = timed_tiles(
                 reference_module,
                 candidate_module,
                 values,
+                candidate_values,
                 tiles,
                 mx,
                 warmups=args.warmups,
@@ -207,6 +217,7 @@ def main() -> None:
             "tiles": [tile.__dict__ for tile in tiles],
             "warmups": args.warmups,
             "trials": args.trials,
+            "quantized_dtype": args.quantized_dtype,
         },
         "measurements": measurements,
         "oracle": oracle,

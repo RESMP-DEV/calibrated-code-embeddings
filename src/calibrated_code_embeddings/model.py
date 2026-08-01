@@ -163,6 +163,17 @@ class Lfm2CodeMLX:
                 class_predicate=quantize_layer,
             )
         self.model.load_weights(list(weights.items()), strict=True)
+        qmm_dtype_name = os.environ.get("CODE_EMBEDDING_QMM_DTYPE")
+        if qmm_dtype_name:
+            if not quantization:
+                raise ValueError(
+                    "CODE_EMBEDDING_QMM_DTYPE requires a quantized model artifact"
+                )
+            if qmm_dtype_name not in {"bfloat16", "float16"}:
+                raise ValueError(
+                    "CODE_EMBEDDING_QMM_DTYPE must be bfloat16 or float16"
+                )
+            self.model.set_dtype(getattr(mx, qmm_dtype_name))
         self.megakernel_layers = 0
         self.dense_cache_layers = 0
         megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
