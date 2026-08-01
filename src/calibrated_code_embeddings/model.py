@@ -288,10 +288,24 @@ class Lfm2CodeMLX:
                 )
             input_ids = mx.array(encoded["input_ids"])
             mask = mx.array(encoded["attention_mask"]).astype(mx.bool_)
-            hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)
-            float_mask = mask[..., None].astype(mx.float32)
-            pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(mx.sum(float_mask, axis=1), 1)
-            pooled = pooled / mx.maximum(mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
+            native_region = self.model.layers[0]
+            if (
+                self.metal4_int4_mode == "encoder"
+                and input_ids.shape[0] <= 4
+                and input_ids.shape[1] == 64
+                and hasattr(native_region, "encode_pooled")
+            ):
+                embedded = self.model.embed_tokens(input_ids)
+                pooled = native_region.encode_pooled(embedded, mask)
+            else:
+                hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)
+                float_mask = mask[..., None].astype(mx.float32)
+                pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(
+                    mx.sum(float_mask, axis=1), 1
+                )
+                pooled = pooled / mx.maximum(
+                    mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12
+                )
             mx.eval(pooled)
             for index, vector in zip(indices, pooled.tolist(), strict=True):
                 vectors[index] = vector

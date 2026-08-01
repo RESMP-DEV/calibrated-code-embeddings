@@ -41,3 +41,18 @@ each compiler variant explicit. `M`, `N`, and `K` must divide the selected
 tiles; sub-byte K is a multiple of 32 and must divide the scale group. See
 `benchmarks/metal-int4/metal4-mpp-g128-ffn-m4.json` for the current 350M
 quality, crossover, hashes, and CUDA-calibration status.
+
+The repository MLX patch also exposes a full 16-layer B=1..4,L=64 encoder
+region and `metal4_int4_encoder_pooled`, which keeps final masked-mean pooling
+and FP32 L2 normalization in the same MTL4 command buffer. Run the matched
+end-to-end control with:
+
+```bash
+python experiments/metal4-mpp/benchmark_metal4_full_encoder.py \
+  artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant \
+  --pooled-output
+```
+
+The harness rejects timings when its BF16 control exceeds the allowed envelope;
+functional parity is recorded separately in
+`benchmarks/metal4-mpp-encoder-pooled-parity-20260801.json`.

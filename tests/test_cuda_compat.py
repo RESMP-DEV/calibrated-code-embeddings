@@ -46,7 +46,7 @@ def fake_torch(cuda: str, torch: str = "2.13.0+cu126", **cuda_options):
 
 def test_accepts_cuda_12_p100_for_fp64_role():
     report = require_pascal_cuda(
-        fake_torch("12.8", bf16=False, capability=(6, 0)),
+        fake_torch("12.6", bf16=False, capability=(6, 0)),
         workload="surrogate fit",
         require_bf16=False,
     )
@@ -70,10 +70,19 @@ def test_rejects_cuda_13_even_on_ampere():
         require_pascal_cuda(fake_torch("13.1"), workload="calibration", require_bf16=True)
 
 
+def test_rejects_cuda_12_minor_version_drift():
+    with pytest.raises(RuntimeError, match="pinned CUDA 12.6"):
+        require_pascal_cuda(
+            fake_torch("12.8", bf16=False, capability=(6, 0)),
+            workload="surrogate fit",
+            require_bf16=False,
+        )
+
+
 def test_rejects_p100_for_bf16_stage():
     with pytest.raises(RuntimeError, match="keep this stage on the 3090 Ti"):
         require_pascal_cuda(
-            fake_torch("12.8", bf16=False, capability=(6, 0)),
+            fake_torch("12.6", bf16=False, capability=(6, 0)),
             workload="calibration",
             require_bf16=True,
         )
@@ -82,7 +91,7 @@ def test_rejects_p100_for_bf16_stage():
 def test_rejects_unpinned_pytorch_even_with_cuda_12():
     with pytest.raises(RuntimeError, match="PyTorch 2.13.x"):
         require_pascal_cuda(
-            fake_torch("12.8", torch="2.9.1+cu128"),
+            fake_torch("12.6", torch="2.9.1+cu126"),
             workload="calibration",
             require_bf16=True,
         )

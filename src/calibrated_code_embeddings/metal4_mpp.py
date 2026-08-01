@@ -339,6 +339,12 @@ class Metal4Int4Region3:
         if final_norm is not None:
             self.weights.append(final_norm.weight)
         self._native = mx.fast.metal4_int4_region3
+        self._native_pooled = getattr(mx.fast, "metal4_int4_encoder_pooled", None)
+        if combine_ffn and final_norm is not None and self._native_pooled is None:
+            raise RuntimeError(
+                "CODE_EMBEDDING_METAL4_INT4=encoder requires an MLX build with "
+                "mx.fast.metal4_int4_encoder_pooled"
+            )
         self._gpu = mx.gpu
         self._bfloat16 = mx.bfloat16
         mx.eval(*self.weights)
@@ -365,6 +371,26 @@ class Metal4Int4Region3:
         if self.final_norm is not None:
             values = self.final_norm(values)
         return values
+
+    def encode_pooled(self, values, token_mask):
+        """Return final normalized embeddings without materializing hidden states."""
+        import mlx.core as mx
+
+        if (
+            self._native_pooled is None
+            or values.ndim != 3
+            or not 1 <= values.shape[0] <= 4
+            or values.shape[1:] != (64, 1024)
+            or values.dtype != self._bfloat16
+            or token_mask.shape != values.shape[:2]
+        ):
+            raise ValueError("pooled Metal 4 encoder requires B=1..4,L=64,H=1024")
+        return self._native_pooled(
+            mx.contiguous(values),
+            mx.contiguous(token_mask.reshape(-1)),
+            self.weights,
+            stream=self._gpu,
+        )
 
 
 def install_metal4_int4_region3(model, artifact: str | Path, start: int = 10) -> int:

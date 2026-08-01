@@ -1,0 +1,71 @@
+{
+  "artifact": {
+    "model_safetensors_sha256": "f44d9d41e080437d0366cc317f73797c97a6765dee2259943beb631897059aef",
+    "path": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant",
+    "quality_status": "RTN artifact rejected for production quality; kernel parity only",
+    "metal_int4_safetensors_sha256": "459fec237cd241bd0704464f4469060e8d22ee7b9f2bfe077d23dcc0519bd002"
+  },
+  "build": {
+    "core_cpython_313_darwin_sha256": "48d5be28cd4a2e52b313add98d90e718cc6de78dfa5bdc1985f6511dfbe2d880",
+    "mlx_metallib_sha256": "6f94bb983649b8aefe2f561b12eb3c9d0bf0c45835309ed8f88a2656c29813ba",
+    "target": "Apple Metal 4"
+  },
+  "cuda_calibration_contract": {
+    "cuda": "12.6",
+    "device": "P100",
+    "device_compute_capability": "sm_60",
+    "status": "pending reachable P100; no calibration claim",
+    "torch": "2.13.x",
+    "wheel_must_contain": "sm_60"
+  },
+  "native_hidden_pool_vs_fused_pool": [
+    {
+      "batch": 1,
+      "max_abs": 7.450580596923828e-09,
+      "min_cosine": 1.0000001192092896,
+      "max_norm_error": 5.960464477539063e-08
+    },
+    {
+      "batch": 2,
+      "max_abs": 1.4901161193847656e-08,
+      "min_cosine": 1.0,
+      "max_norm_error": 5.960464477539063e-08
+    },
+    {
+      "batch": 3,
+      "max_abs": 1.4901161193847656e-08,
+      "min_cosine": 1.0,
+      "max_norm_error": 5.960464477539063e-08
+    },
+    {
+      "batch": 4,
+      "max_abs": 1.4901161193847656e-08,
+      "min_cosine": 1.0,
+      "max_norm_error": 5.960464477539063e-08
+    }
+  ],
+  "public_encode_routing": {
+    "five_short_inputs": {
+      "hidden_native_calls": [],
+      "pooled_native_shapes": [
+        [4, 64, 1024],
+        [1, 64, 1024]
+      ],
+      "vectors": 5
+    },
+    "long_input": {
+      "native_calls": [],
+      "vectors": 1
+    }
+  },
+  "sequence_isolation": {
+    "batch": 4,
+    "solo_vs_batch_max_abs": [0.0, 0.0, 0.0, 0.0]
+  },
+  "timing_status": {
+    "isolated_body_dense_preflight_ms": 11.91395,
+    "max_dense_ms": 8.0,
+    "status": "rejected_control_envelope",
+    "whole_encoder_dense_preflight_ms": 14.1726084
+  }
+}

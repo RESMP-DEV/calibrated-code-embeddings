@@ -873,3 +873,24 @@ and pads to 64 only when every input is already at most 64 tokens. Five short
 queries dispatched as native B=4 plus B=1 and returned five 1,024-dimensional
 vectors. A longer input with `truncate=256` made no native call and retained the
 dense path, so enabling the experiment does not silently impose a 64-token cap.
+
+### Fused embedding output
+
+The full encoder region can now keep its final `[B,64,1024]` BF16 hidden state
+inside the MTL4 submission. A final 256-thread Metal kernel performs masked mean
+pooling, an FP32 reduction across the 1,024 columns, and L2 normalization, then
+returns only `[B,1024]` FP32 embeddings. This removes the hidden-state handoff to
+MLX and the separate public-wrapper pooling graph.
+
+Against pooling the same native hidden output through MLX, fused output differed
+by at most `1.49e-8` for B=1..4 and every embedding norm was within `5.97e-8` of
+one. Each of four sequences was bit-exact when run alone versus in B=4. Public
+`encode()` routed five short inputs through fused B=4 plus B=1 calls and made no
+hidden-output native call; long inputs still used the dense path. The parity
+receipt is `benchmarks/metal4-mpp-encoder-pooled-parity-20260801.json`.
+
+Use `benchmark_metal4_full_encoder.py --pooled-output` for a matched timing run.
+No speed claim is recorded yet because the unrelated Metal workload still
+violates the benchmark's BF16 control envelope. The first pooled preflight was
+rejected at `11.914 ms` for the isolated dense body and `14.173 ms` for the
+whole dense encoder, both above the `8 ms` admission ceiling.

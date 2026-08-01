@@ -54,6 +54,29 @@ def test_full_region_routes_supported_batches_and_falls_back_elsewhere() -> None
     assert calls == {"native": 4, "layer": 1, "norm": 1}
 
 
+def test_full_region_routes_pooled_encoder_output() -> None:
+    import mlx.core as mx
+
+    calls = []
+
+    def native_pooled(values, token_mask, weights, *, stream):
+        calls.append((tuple(values.shape), tuple(token_mask.shape), weights, stream))
+        return mx.ones((values.shape[0], 1024), dtype=mx.float32)
+
+    region = Metal4Int4Region3.__new__(Metal4Int4Region3)
+    region.weights = []
+    region._native_pooled = native_pooled
+    region._gpu = mx.gpu
+    region._bfloat16 = mx.bfloat16
+    result = region.encode_pooled(
+        mx.zeros((3, 64, 1024), dtype=mx.bfloat16),
+        mx.ones((3, 64), dtype=mx.bool_),
+    )
+    mx.eval(result)
+    assert result.shape == (3, 1024)
+    assert calls == [((3, 64, 1024), (192,), [], mx.gpu)]
+
+
 def test_encoder_mode_batches_and_pads_only_short_inputs() -> None:
     import mlx.core as mx
 
@@ -71,9 +94,21 @@ def test_encoder_mode_batches_and_pads_only_short_inputs() -> None:
                 "attention_mask": np.ones((len(texts), length), dtype=bool),
             }
 
+    class Region:
+        def __init__(self) -> None:
+            self.shapes = []
+
+        def encode_pooled(self, embedded, mask):
+            self.shapes.append(tuple(embedded.shape[:2]))
+            return mx.ones((embedded.shape[0], 2), dtype=mx.float32)
+
     class Model:
         def __init__(self) -> None:
             self.shapes = []
+            self.layers = [Region()]
+
+        def embed_tokens(self, input_ids):
+            return mx.ones((*input_ids.shape, 2), dtype=mx.bfloat16)
 
         def __call__(self, input_ids, *, attention_mask):
             self.shapes.append(tuple(input_ids.shape))
@@ -91,7 +126,8 @@ def test_encoder_mode_batches_and_pads_only_short_inputs() -> None:
 
     short = encoder.encode([f"symbol {index}" for index in range(5)])
     assert len(short.vectors) == 5
-    assert encoder.model.shapes == [(4, 64), (1, 64)]
+    assert encoder.model.layers[0].shapes == [(4, 64), (1, 64)]
+    assert encoder.model.shapes == []
 
     long = encoder.encode(["long input"], truncate=256)
     assert len(long.vectors) == 1

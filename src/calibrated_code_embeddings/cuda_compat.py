@@ -33,11 +33,16 @@ def require_pascal_cuda(
     cuda_version = torch.version.cuda
     if cuda_version is None:
         raise RuntimeError(f"PyTorch was built without CUDA support for {workload}")
-    cuda_major, _ = _major_minor(cuda_version, label="CUDA")
-    if cuda_major >= 13:
+    cuda_major_minor = _major_minor(cuda_version, label="CUDA")
+    if cuda_major_minor[0] >= 13:
         raise RuntimeError(
             f"{workload} refuses CUDA {cuda_version}: CUDA 13 removed Pascal support; "
             "use the pinned CUDA 12.6 / PyTorch 2.13 environment"
+        )
+    if cuda_major_minor != (12, 6):
+        raise RuntimeError(
+            f"{workload} refuses CUDA {cuda_version}: use the pinned CUDA 12.6 "
+            "toolchain for the shared P100-compatible environment"
         )
 
     torch_version = str(torch.__version__).split("+", 1)[0]
