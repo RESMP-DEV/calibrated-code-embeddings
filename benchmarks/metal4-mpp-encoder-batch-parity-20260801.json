@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "status": "functional_parity_accepted_throughput_pending_clean_control",
+  "artifact": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant",
+  "runtime": {
+    "libmlx_dylib_sha256": "a54f5ef8f9bdc55e5a3818988c4e322bc7b701e7eee75abee6e68c35a8fde822",
+    "mlx_metallib_sha256": "6f08204caef1c5f0a0e6d2b825594aebd5c1ac91f19397957e109895d9cb6c71"
+  },
+  "shape_contract": {
+    "native": "B=1..4,L=64,H=1024",
+    "dense_fallback": "all other shapes"
+  },
+  "batch_parity": {
+    "1": {
+      "valid_token_cosine": 0.9998283386230469,
+      "pooled_embedding_cosine": 0.9999651312828064,
+      "pooled_maximum_absolute_error": 0.0010001063346862793
+    },
+    "2": {
+      "valid_token_cosine": 0.99936842918396,
+      "pooled_embedding_cosine": 0.9997261166572571,
+      "pooled_maximum_absolute_error": 0.0067811161279678345
+    },
+    "3": {
+      "valid_token_cosine": 0.9993242025375366,
+      "pooled_embedding_cosine": 0.9997255206108093,
+      "pooled_maximum_absolute_error": 0.0067811161279678345
+    },
+    "4": {
+      "valid_token_cosine": 0.9993228912353516,
+      "pooled_embedding_cosine": 0.9997406601905823,
+      "pooled_maximum_absolute_error": 0.0067811161279678345
+    }
+  },
+  "sequence_isolation": {
+    "evaluated_batches": [1, 2, 3, 4],
+    "sequences_compared_alone_and_in_batch": 10,
+    "all_exact": true,
+    "maximum_absolute_error": 0.0
+  },
+  "fallback": {
+    "shape": [5, 64, 1024],
+    "exact_match_to_dense": true,
+    "maximum_absolute_error": 0.0
+  },
+  "public_encode_integration": {
+    "short_inputs": 5,
+    "native_shapes": [[4, 64, 1024], [1, 64, 1024]],
+    "returned_vectors": 5,
+    "dimensions": 1024,
+    "long_input_truncate": 256,
+    "long_input_native_calls": 0,
+    "status": "accepted"
+  },
+  "throughput": {
+    "status": "pending",
+    "reason": "active unrelated LM Studio Metal workload keeps BF16 above the fail-closed control envelope"
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "artifact_bytes": 464222660,
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v2/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "input_limits": {
+    "max_passage_chars": 4000,
+    "max_query_chars": 1200,
+    "passage_tokens": 384,
+    "query_tokens": 96
+  },
+  "language_counts": {
+    "c": 95,
+    "cpp": 417
+  },
+  "mlx_peak_memory_bytes": 1299488184,
+  "model_path": "artifacts/LFM2.5-Encoder-230M-Code-BF16",
+  "passage_seconds": 5.724418374942616,
+  "passages_per_second": 89.4414011109264,
+  "quantization": "bf16",
+  "queries_per_second": 1087.9361008087494,
+  "query_seconds": 0.4706158749759197,
+  "samples": 512,
+  "schema_version": 1,
+  "slices": {
+    "all": {
+      "mean_rank": 125.2890625,
+      "mrr": 0.12480921196292441,
+      "ndcg_at_10": 0.13191149134362773,
+      "recall_at_1": 0.0703125,
+      "recall_at_10": 0.203125,
+      "recall_at_5": 0.158203125
+    },
+    "c": {
+      "mean_rank": 13.715789473684211,
+      "mrr": 0.28864240110066725,
+      "ndcg_at_10": 0.3343462232162131,
+      "recall_at_1": 0.16842105263157894,
+      "recall_at_10": 0.5578947368421052,
+      "recall_at_5": 0.3894736842105263,
+      "samples": 95
+    },
+    "cpp": {
+      "mean_rank": 129.45563549160673,
+      "mrr": 0.10577000656046069,
+      "ndcg_at_10": 0.10672347519007865,
+      "recall_at_1": 0.06235011990407674,
+      "recall_at_10": 0.15587529976019185,
+      "recall_at_5": 0.12709832134292565,
+      "samples": 417
+    }
+  }
+}

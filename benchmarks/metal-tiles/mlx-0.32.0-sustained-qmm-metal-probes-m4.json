@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "experiment": "sustained 384x16 native FP16 QMM Metal kernel probes",
+  "retained_runtime": {
+    "mlx_revision": "7a1d4f5",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "libmlx_sha256": "6fb3340e7c0e97443c9c69d2885f3566f09a523ece2be6cd619797503c5c8e53",
+    "mlx_metallib_sha256": "f7d355f07f50e01ef146ab953d31117c8c34b5ba02138f8a29c584021c87fa07",
+    "patch_sha256": "dba0b7f253468680a1e856062ef0bbf004b2121daec9608e4534c036a9e09c50",
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s"
+  },
+  "method": {
+    "shape": {"sequence_length": 384, "batch_size": 16, "rows": 6144},
+    "continuous_pairs": 28,
+    "pair_order": "alternated BF16-QMM and QMM-BF16",
+    "early_window": "iterations 4 through 9",
+    "late_window": "last 6 iterations",
+    "warning": "The shared GPU heated materially across sequential processes. Ratios are paired within a process; absolute latency is not comparable between processes."
+  },
+  "retained_policy_sustained": [
+    {"thermal_position": "initial", "early_qmm_to_bf16": 0.9991235061, "late_qmm_to_bf16": 1.0036299526},
+    {"thermal_position": "after four global tile runs", "early_qmm_to_bf16": 1.0270304423, "late_qmm_to_bf16": 1.0252000060}
+  ],
+  "global_tile_rejections": [
+    {"tile": "BM64-BN64-BK32-WM2-WN2", "late_qmm_to_bf16": 1.0092206740},
+    {"tile": "BM64-BN32-BK32-WM1-WN4", "late_qmm_to_bf16": 1.0673750853},
+    {"tile": "BM32-BN64-BK32-WM2-WN2", "late_qmm_to_bf16": 1.0577054511},
+    {"tile": "BM32-BN32-BK32-WM2-WN1", "late_qmm_to_bf16": 1.0524820777}
+  ],
+  "kernel_probes": [
+    {
+      "name": "force BK64 after projection policy",
+      "result": "rejected",
+      "evidence": "late ratio 1.0298 versus 1.0115 for the adjacent BK32 control; a later heavily throttled repeat reached 1.0995"
+    },
+    {
+      "name": "force FP4 constant LUT at 6144 rows",
+      "result": "rejected",
+      "evidence": "improved a hot late ratio from 1.0268 to 1.0153 but did not beat BF16 and regressed cooler operation"
+    },
+    {
+      "name": "FP8 paired-byte half2 decode",
+      "result": "not retained",
+      "evidence": "bit-exact and 0.10-0.24 percent faster in one full-encoder alternating sweep, but a later hot 6144-row sweep was 0.51 percent slower than scalar"
+    },
+    {
+      "name": "FP8 four-byte half4 decode",
+      "result": "rejected",
+      "isolated_projection_ratios": {
+        "N1024_K1024": 0.9895572012,
+        "N512_K1024": 0.9668947541,
+        "N1024_K4608": 0.9543593842,
+        "N4608_K1024": 0.9456711642,
+        "N3072_K1024": 0.9729941164
+      },
+      "evidence": "all isolated outputs were exact, but two bracketing sustained full-encoder runs ended at 1.0106x BF16 while the intervening scalar control ended at 0.9918x"
+    },
+    {
+      "name": "collapse fixed FP decode normalization and E8M0 scale into one half multiply",
+      "result": "rejected",
+      "evidence": "bit-exact but shape-sensitive; the full 6144-row FP8 vector path was 1.0144x its scalar control"
+    },
+    {
+      "name": "decoded-weight double buffer with next-weight load before current MMA",
+      "result": "rejected",
+      "evidence": "1.0139x the single-buffer kernel at 6144 rows and cosine 0.999658, violating the exact-parity gate"
+    }
+  ],
+  "conclusion": "The retained projection-aware kernel remains the best full-model policy. Cool operation can narrowly beat BF16, but sustained heat still exposes a 0.4-2.5 percent loss. Isolated projection wins do not predict uninterrupted encoder behavior; future overlap work needs true warp specialization or asynchronous-copy semantics plus an exact synchronization proof."
+}

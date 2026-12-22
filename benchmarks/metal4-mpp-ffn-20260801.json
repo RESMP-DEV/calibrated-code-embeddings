@@ -1,0 +1,115 @@
+{
+  "artifact": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G128-Sensitive1-FakeQuant",
+  "claim_status": "kernel_win_only_not_production_win",
+  "constraints": {
+    "cuda_calibration": "CUDA < 13, sm_60/P100 required; not run in this receipt",
+    "device": "Apple M4 Max",
+    "macos": "26.6",
+    "mlx_source_revision": "7a1d4f5c12ac82f4b4d0a6e71538d89ca0605247",
+    "sdk": "macOS 26.5",
+    "target": "macOS 26.4"
+  },
+  "ffn": {
+    "shape": [64, 1024, 4608],
+    "rounds": 40,
+    "inner": 100,
+    "native_median_ms": 0.42448125,
+    "bf16_median_ms": 0.4837775,
+    "median_paired_ratio": 0.8857080683042999,
+    "median_speedup_percent": 11.429193169570006,
+    "paired_ratio_bootstrap_95ci": [
+      0.8493195728793463,
+      0.9022649739614643
+    ],
+    "parity": {
+      "maximum_absolute_error": 0.03125,
+      "mean_absolute_error": 0.0014773453585803509,
+      "cosine_similarity": 0.9999872446060181
+    }
+  },
+  "ffn_wrapper_whole_encoder": {
+    "shape": [1, 64, 1024],
+    "rounds": 30,
+    "inner": 20,
+    "native_median_ms": 6.00097085,
+    "bf16_median_ms": 5.672280225,
+    "median_paired_ratio": 1.059358510954621,
+    "paired_ratio_bootstrap_95ci": [
+      1.0554952665623376,
+      1.063113187695301
+    ],
+    "parity": {
+      "maximum_absolute_error": 0.34375,
+      "mean_absolute_error": 0.008529111742973328,
+      "cosine_similarity": 0.9998984336853027
+    }
+  },
+  "attention_layer": {
+    "shape": [1, 64, 1024],
+    "native_median_ms": 0.52881916,
+    "bf16_median_ms": 0.54377251,
+    "median_paired_ratio": 0.9759982900996078,
+    "parity": {
+      "maximum_absolute_error": 0.5,
+      "mean_absolute_error": 0.00863508228212595,
+      "cosine_similarity": 0.9999943375587463
+    }
+  },
+  "attention_layer_whole_encoder": {
+    "shape": [1, 64, 1024],
+    "rounds": 30,
+    "inner": 20,
+    "native_median_ms": 5.94563855,
+    "bf16_median_ms": 5.629190625,
+    "median_paired_ratio": 1.056297425494488,
+    "paired_ratio_bootstrap_95ci": [
+      1.0526616684010472,
+      1.0611252566673808
+    ],
+    "parity": {
+      "maximum_absolute_error": 0.375,
+      "mean_absolute_error": 0.009993249550461769,
+      "cosine_similarity": 0.9998746514320374
+    }
+  },
+  "negative_controls": {
+    "legacy_encoder_tensor_binding": {
+      "tensor_resource_id_output": 0.0,
+      "backing_buffer_output": 0.0,
+      "expected_output": 0.731059,
+      "result": "unsupported"
+    },
+    "int4_down_rtn": {
+      "native_median_ms": 0.72157541,
+      "bf16_down_native_median_ms": 0.51972333,
+      "result": "rejected"
+    },
+    "larger_rows_with_64_row_tiles": {
+      "128": 1.1494044729727988,
+      "256": 1.2100361720393524,
+      "384": 1.222555374125097
+    },
+    "128_row_tile_at_m128_ratio": 1.503819882080947,
+    "attention_layer_batch_ratios": {
+      "2x64": 1.0430644414119814,
+      "4x64": 1.1719663659231814
+    }
+  },
+  "winning_kernel": {
+    "gate_up": {
+      "tile_m": 64,
+      "tile_n": 64,
+      "execution_simdgroups": 4,
+      "weight": "signed INT4 group 128",
+      "activation": "BF16"
+    },
+    "down": {
+      "tile_m": 64,
+      "tile_n": 16,
+      "execution_simdgroups": 8,
+      "weight": "BF16",
+      "activation": "BF16"
+    },
+    "submission": "one MTL4 command buffer with pooled argument tables, residency set, command allocator, persistent intermediate, and shared event"
+  }
+}

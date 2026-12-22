@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "experiment": "native compressed FP16 QMM endpoint-barrier A/B",
+  "runtime": {
+    "mlx_revision": "7a1d4f5",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "libmlx_sha256": "90e5cddb615daa0f7614680a584d6f40aa07f45c3c6df62a61e271b2c4f41592",
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s"
+  },
+  "configuration": {
+    "bf16": "artifacts/LFM2.5-Encoder-350M-Code-BF16",
+    "quantized": "artifacts/LFM2.5-Encoder-350M-Code-Dynamic-MXFP4-MXFP8",
+    "quantized_dtype": "float16",
+    "shape_policy": "lfm25_350m_fp16",
+    "warmups": 4,
+    "samples": 11,
+    "order": "alternating bf16, baseline, trimmed",
+    "barrier_override": "0 for baseline, 1 for trimmed"
+  },
+  "measurements": [
+    {"sequence_length": 128, "batch_size": 1, "rows": 128, "bf16_ms": 8.365833899, "baseline_ms": 7.404000033, "trimmed_ms": 7.286791923, "baseline_to_bf16": 0.8850283333, "trimmed_to_bf16": 0.8710180014, "trimmed_to_baseline": 0.9841696232},
+    {"sequence_length": 128, "batch_size": 4, "rows": 512, "bf16_ms": 31.560749980, "baseline_ms": 31.428999966, "trimmed_ms": 30.130209052, "baseline_to_bf16": 0.9958255107, "trimmed_to_bf16": 0.9546734178, "trimmed_to_baseline": 0.9586753980},
+    {"sequence_length": 128, "batch_size": 16, "rows": 2048, "bf16_ms": 113.749666023, "baseline_ms": 113.399333088, "trimmed_ms": 108.491166960, "baseline_to_bf16": 0.9969201410, "trimmed_to_bf16": 0.9537713011, "trimmed_to_baseline": 0.9567178572},
+    {"sequence_length": 384, "batch_size": 1, "rows": 384, "bf16_ms": 22.878624965, "baseline_ms": 22.401958006, "trimmed_ms": 22.176292026, "baseline_to_bf16": 0.9791654018, "trimmed_to_bf16": 0.9693017854, "trimmed_to_baseline": 0.9899265065},
+    {"sequence_length": 384, "batch_size": 2, "rows": 768, "bf16_ms": 44.810042018, "baseline_ms": 43.703333009, "trimmed_ms": 42.555125081, "baseline_to_bf16": 0.9753022100, "trimmed_to_bf16": 0.9496783124, "trimmed_to_baseline": 0.9737272229},
+    {"sequence_length": 384, "batch_size": 4, "rows": 1536, "bf16_ms": 83.583208965, "baseline_ms": 85.717667011, "trimmed_ms": 83.694208064, "baseline_to_bf16": 1.0255369239, "trimmed_to_bf16": 1.0013280071, "trimmed_to_baseline": 0.9763939102},
+    {"sequence_length": 384, "batch_size": 8, "rows": 3072, "bf16_ms": 167.547666933, "baseline_ms": 168.423458003, "trimmed_ms": 163.962499937, "baseline_to_bf16": 1.0052271159, "trimmed_to_bf16": 0.9786021073, "trimmed_to_baseline": 0.9735134398},
+    {"sequence_length": 384, "batch_size": 16, "rows": 6144, "bf16_ms": 348.975582980, "baseline_ms": 362.836707965, "trimmed_ms": 356.809874997, "baseline_to_bf16": 1.0397194694, "trimmed_to_bf16": 1.0224493988, "trimmed_to_baseline": 0.9833896824}
+  ],
+  "parity": {
+    "sequence_length": 384,
+    "batch_size": 16,
+    "max_abs": 0.0,
+    "mean_abs": 0.0,
+    "bit_exact": true
+  },
+  "conclusion": "retain endpoint-barrier elimination; seven shapes are wins or parity versus BF16, while 384x16 remains a measured miss"
+}

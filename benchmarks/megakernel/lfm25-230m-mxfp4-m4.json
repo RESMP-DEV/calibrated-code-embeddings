@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "model": "artifacts/LFM2.5-Encoder-230M-Code-MXFP4-GPTQ",
+  "device": "Device(gpu, 0)",
+  "mlx_peak_memory_bytes": 1479651449,
+  "implementation": "mxfp4_w1_w3_swiglu_fusion_then_native_w2",
+  "installed_layers": 14,
+  "accepted": false,
+  "rows": [
+    {
+      "sequence_length": 128,
+      "batch_size": 1,
+      "path": "native",
+      "median_seconds": 0.013429625076241791
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 1,
+      "path": "fused",
+      "median_seconds": 0.028239042032510042
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 1,
+      "path": "parity",
+      "cosine": 0.9992570281028748,
+      "relative_l2": 0.04805120825767517
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 4,
+      "path": "native",
+      "median_seconds": 0.04211279202718288
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 4,
+      "path": "fused",
+      "median_seconds": 0.09093541605398059
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 4,
+      "path": "parity",
+      "cosine": 0.9996023774147034,
+      "relative_l2": 0.029391776770353317
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 8,
+      "path": "native",
+      "median_seconds": 0.06506445806007832
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 8,
+      "path": "fused",
+      "median_seconds": 0.13735187507700175
+    },
+    {
+      "sequence_length": 128,
+      "batch_size": 8,
+      "path": "parity",
+      "cosine": 0.999708890914917,
+      "relative_l2": 0.02507120929658413
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 1,
+      "path": "native",
+      "median_seconds": 0.022976540960371494
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 1,
+      "path": "fused",
+      "median_seconds": 0.052154459059238434
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 1,
+      "path": "parity",
+      "cosine": 0.9997324347496033,
+      "relative_l2": 0.023274289444088936
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 4,
+      "path": "native",
+      "median_seconds": 0.09208125004079193
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 4,
+      "path": "fused",
+      "median_seconds": 0.20326820900663733
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 4,
+      "path": "parity",
+      "cosine": 0.9995546936988831,
+      "relative_l2": 0.03193306177854538
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 8,
+      "path": "native",
+      "median_seconds": 0.15154291701037437
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 8,
+      "path": "fused",
+      "median_seconds": 0.3870930419070646
+    },
+    {
+      "sequence_length": 384,
+      "batch_size": 8,
+      "path": "parity",
+      "cosine": 0.9995143413543701,
+      "relative_l2": 0.03193305805325508
+    }
+  ]
+}

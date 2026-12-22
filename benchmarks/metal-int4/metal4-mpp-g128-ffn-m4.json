@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "status": "candidate_not_accepted",
+  "runtime": {
+    "device": "Apple M4 Max",
+    "platform": "macOS 26.6 (25G70)",
+    "metal_compiler": "32023.883",
+    "mlx": "0.32.0"
+  },
+  "geometry": {
+    "input_width": 1024,
+    "output_width": 4608,
+    "tile_m": 64,
+    "tile_n": 32,
+    "simdgroups": 2,
+    "group_size": 128
+  },
+  "sources": {
+    "metal_sha256": "d1e4658717983a0ed35dd7c306d928907c1bf4fe420ba298da0160ea5a81b5fc",
+    "host_sha256": "80213f0a6029275b12bf08f2fc9761bc3010c46529244f9102a10ab0a3133010",
+    "artifact_builder_sha256": "3b31e5bf61db7c3ea0c8cce06ca1a7d85215450736a5e977cba1b2c9dc4efc4a",
+    "cuda_calibrator_sha256": "419fc2caacd6d07bed78bab68d30997754f2703219222c624efafd0ece121f95"
+  },
+  "operation": "silu(w1(x)) * w3(x)",
+  "timings": [
+    {"rows": 64, "metal_int4_ms": 0.135783, "mlx_bf16_ms": 0.632875, "ratio": 0.214549},
+    {"rows": 128, "metal_int4_ms": 0.256471, "mlx_bf16_ms": 0.691625, "ratio": 0.370824},
+    {"rows": 256, "metal_int4_ms": 0.477108, "mlx_bf16_ms": 0.561209, "ratio": 0.850143},
+    {"rows": 384, "metal_int4_ms": 0.763833, "mlx_bf16_ms": 0.790458, "ratio": 0.966317},
+    {"rows": 512, "metal_int4_ms": 1.224975, "mlx_bf16_ms": 0.947708, "ratio": 1.292566},
+    {"rows": 1024, "metal_int4_ms": 2.533986, "mlx_bf16_ms": 1.657750, "ratio": 1.528569},
+    {"rows": 2048, "metal_int4_ms": 5.387931, "mlx_bf16_ms": 3.061625, "ratio": 1.759827},
+    {"rows": 6144, "metal_int4_ms": 16.982972, "mlx_bf16_ms": 10.234750, "ratio": 1.659344}
+  ],
+  "quality": {
+    "scope": "layer 10 w1 and w3 only, symmetric signed INT4 RTN, group 128",
+    "samples": 4096,
+    "bf16_mrr": 0.40914574007422566,
+    "candidate_mrr": 0.4008542705664501,
+    "relative_mrr_loss": 0.0202848739,
+    "candidate_benchmark_sha256": "90c071e091c14ca4d7f0ed8ad835bb3b83bcae39c6fb6f3925e1484571d0e15c",
+    "artifact_report_sha256": "11c7fd902c94c55f77191e506c3d24234bf4410a912aec768ce60ff1f8b93c62"
+  },
+  "dispatch_policy": {
+    "native_metal_candidate_max_rows": 384,
+    "bf16_fallback_min_rows": 512,
+    "reason": "native grouped INT4 wins below the measured crossover and loses above it"
+  },
+  "calibration": {
+    "required_device": "NVIDIA Tesla P100 (sm_60)",
+    "required_cuda_major_max": 12,
+    "required_torch": "2.13.x+cu126",
+    "execution_status": "not_run_compute_host_unreachable_and_prime_has_no_p100"
+  }
+}

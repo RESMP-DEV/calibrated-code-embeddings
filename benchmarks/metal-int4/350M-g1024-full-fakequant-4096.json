@@ -1,0 +1,18 @@
+{
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v2/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "language": "all",
+  "mean_rank": 279.037353515625,
+  "model_path": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G1024-Full-FakeQuant",
+  "mrr": 0.2803655915964734,
+  "ndcg_at_10": 0.30051079725839397,
+  "passage_seconds": 294.57701966690365,
+  "passages_per_second": 13.904682736730784,
+  "queries_per_second": 459.5901168080928,
+  "query_seconds": 8.912289125029929,
+  "recall_at_1": 0.218017578125,
+  "recall_at_10": 0.3984375,
+  "recall_at_5": 0.335693359375,
+  "samples": 4096,
+  "status": "rejected_rtn_quality_control"
+}

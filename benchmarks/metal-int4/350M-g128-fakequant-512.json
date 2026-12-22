@@ -1,0 +1,61 @@
+{
+  "artifact_bytes": 791678504,
+  "corpus": "/Users/kearm/datasets/calibrated-code-embeddings/corpus-v1/test.jsonl",
+  "corpus_sha256": "9ed10842a12132b6bfb5421df1e2f88dbcfbf6f6e960f36b22eb9ea6e3c72315",
+  "drift": {
+    "passage_mean_cosine_to_bf16": 0.9567592144012451,
+    "passage_minimum_cosine_to_bf16": 0.9196733236312866,
+    "passage_mse_to_bf16": 8.44547466840595e-05,
+    "query_mean_cosine_to_bf16": 0.9533637762069702,
+    "query_minimum_cosine_to_bf16": 0.9081928730010986,
+    "query_mse_to_bf16": 9.108634549193084e-05,
+    "retrieval_top_10_overlap_with_bf16": 0.7138671875
+  },
+  "input_limits": {
+    "max_passage_chars": 4000,
+    "max_query_chars": 1200,
+    "passage_tokens": 384,
+    "query_tokens": 96
+  },
+  "language_counts": {
+    "c": 95,
+    "cpp": 417
+  },
+  "mlx_peak_memory_bytes": 1663924290,
+  "model_path": "artifacts/LFM2.5-Encoder-350M-Code-Metal-INT4-G128-FakeQuant",
+  "passage_seconds": 9.075533666997217,
+  "passages_per_second": 56.41541520162784,
+  "quantization": "bf16",
+  "queries_per_second": 549.9587241840607,
+  "query_seconds": 0.9309789580293,
+  "samples": 512,
+  "schema_version": 1,
+  "slices": {
+    "all": {
+      "mean_rank": 155.609375,
+      "mrr": 0.07351846613807039,
+      "ndcg_at_10": 0.07964392396210584,
+      "recall_at_1": 0.037109375,
+      "recall_at_10": 0.13671875,
+      "recall_at_5": 0.09375
+    },
+    "c": {
+      "mean_rank": 23.53684210526316,
+      "mrr": 0.18970130484458647,
+      "ndcg_at_10": 0.2230010299741719,
+      "recall_at_1": 0.09473684210526316,
+      "recall_at_10": 0.4105263157894737,
+      "recall_at_5": 0.25263157894736843,
+      "samples": 95
+    },
+    "cpp": {
+      "mean_rank": 152.8081534772182,
+      "mrr": 0.05861791163444801,
+      "ndcg_at_10": 0.059596648679640804,
+      "recall_at_1": 0.02877697841726619,
+      "recall_at_10": 0.10071942446043165,
+      "recall_at_5": 0.0671462829736211,
+      "samples": 417
+    }
+  }
+}

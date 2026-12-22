@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .cuda_compat import require_pascal_cuda
 from .train import balance_languages, load_rows, sha256_file
 
 CODE_RETRIEVAL_TASK = (
@@ -236,6 +237,9 @@ def generate(args: argparse.Namespace) -> Path:
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for Qwen teacher target generation")
+    cuda_environment = require_pascal_cuda(
+        torch, workload="Qwen teacher target generation", require_bf16=True
+    )
     source_rows = load_rows(args.train, args.train_limit or None)
     rows = balance_languages(source_rows, args.rows_per_language, args.seed)
     configuration = {
@@ -351,7 +355,11 @@ def generate(args: argparse.Namespace) -> Path:
             "source_rows": len(source_rows),
             "embedding_dimensions": embedding_dimensions,
             "files": {name: sha256_file(temporary / name) for name in file_names},
-            "cuda": {"device": torch.cuda.get_device_name(), "torch": torch.__version__},
+            "cuda": {
+                "device": torch.cuda.get_device_name(),
+                "torch": torch.__version__,
+                "compatibility": cuda_environment,
+            },
         }
         (temporary / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
         os.replace(temporary, output)

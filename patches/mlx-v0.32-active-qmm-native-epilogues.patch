@@ -1,0 +1,1448 @@
+diff --git a/mlx/backend/metal/kernels/fp_quantized.h b/mlx/backend/metal/kernels/fp_quantized.h
+index 5dd81b4..7282f38 100644
+--- a/mlx/backend/metal/kernels/fp_quantized.h
++++ b/mlx/backend/metal/kernels/fp_quantized.h
+@@ -16,6 +16,9 @@ using namespace metal;
+ 
+ MLX_MTL_CONST int SIMD_SIZE = 32;
+ MLX_MTL_CONST int QUAD_SIZE = 4;
++constant half fp4_e2m1_lut[16] = {
++    0.0h, 0.5h, 1.0h, 1.5h, 2.0h, 3.0h, 4.0h, 6.0h,
++    -0.0h, -0.5h, -1.0h, -1.5h, -2.0h, -3.0h, -4.0h, -6.0h};
+ 
+ template <int wsize = 8, int bits = 4>
+ inline constexpr short get_pack_factor() {
+@@ -48,11 +51,13 @@ struct Quantize {
+   }
+ };
+ 
+-template <int bits, typename U = float>
++template <int bits, typename U = float, bool use_lut = false>
+ struct Dequantize {
+   U operator()(uint8_t x) {
+     if constexpr (bits == 8) {
+       return U(*(thread fp8_e4m3*)(&x));
++    } else if constexpr (use_lut) {
++      return U(fp4_e2m1_lut[x & 0xF]);
+     } else {
+       return U(*(thread fp4_e2m1*)(&x));
+     }
+@@ -135,11 +140,28 @@ inline void qouter(const thread uint8_t* w, U x, U scale, thread U* result) {
+   }
+ }
+ 
+-template <typename U, int bits>
++template <
++    typename U,
++    int bits,
++    bool use_lut = false,
++    bool use_half2_decode = false>
+ inline void dequantize(uint8_t w, U scale, threadgroup U* w_local) {
+   if constexpr (bits == 4) {
+-    w_local[0] = scale * Dequantize<4, U>{}(w);
+-    w_local[1] = scale * Dequantize<4, U>{}(w >> 4);
++    if constexpr (use_half2_decode && metal::is_same_v<U, half>) {
++      ushort2 magnitude_bits =
++          ushort2(ushort(w & 7), ushort((w >> 4) & 7)) << 9;
++      half2 values = as_type<half2>(magnitude_bits);
++      values *= half2(16384.0h);
++      values *= half2(scale);
++      values = select(
++          values,
++          -values,
++          bool2((w & 0x08) != 0, (w & 0x80) != 0));
++      *((threadgroup half2*)w_local) = values;
++    } else {
++      w_local[0] = scale * Dequantize<4, U, use_lut>{}(w);
++      w_local[1] = scale * Dequantize<4, U, use_lut>{}(w >> 4);
++    }
+   } else {
+     w_local[0] = scale * Dequantize<8, U>{}(w);
+   }
+@@ -153,7 +175,9 @@ template <
+     short reduction_dim,
+     short tgp_size,
+     short group_size,
+-    short bits>
++    short bits,
++    bool use_lut = false,
++    bool use_half2_decode = false>
+ struct QuantizedBlockLoader {
+   MLX_MTL_CONST short pack_factor = get_pack_factor<8, bits>();
+   MLX_MTL_CONST short bytes_per_pack = get_bytes_per_pack();
+@@ -210,7 +234,7 @@ struct QuantizedBlockLoader {
+ 
+     T scale = dequantize_scale<T, group_size>(*scales);
+     for (int i = 0; i < n_reads; i++) {
+-      dequantize<T, bits>(
++      dequantize<T, bits, use_lut, use_half2_decode>(
+           src[i * bytes_per_pack], scale, dst + i * pack_factor);
+     }
+   }
+@@ -236,7 +260,7 @@ struct QuantizedBlockLoader {
+ 
+     T scale = dequantize_scale<T, group_size>(*scales);
+     for (int i = 0; i < n_reads; i++) {
+-      dequantize<T, bits>(
++      dequantize<T, bits, use_lut, use_half2_decode>(
+           src[i * bytes_per_pack], scale, dst + i * pack_factor);
+     }
+   }
+@@ -744,6 +768,110 @@ METAL_FUNC void fp_qvm_impl(
+   }
+ }
+ 
++template <
++    typename T,
++    const int group_size_1,
++    const int bits_1,
++    const int group_size_3,
++    const int bits_3,
++    const bool aligned_N,
++    const int BM = 32,
++    const int BK = 32,
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2>
++[[kernel]] void fp_dual_qmm_t_swiglu(
++    const device uint32_t* w1,
++    const device uint8_t* scales1,
++    const device uint32_t* w3,
++    const device uint8_t* scales3,
++    const device T* x,
++    device T* y,
++    const constant int& K,
++    const constant int& N,
++    const constant int& M,
++    uint3 tid [[threadgroup_position_in_grid]],
++    uint lid [[thread_index_in_threadgroup]],
++    uint simd_gid [[simdgroup_index_in_threadgroup]],
++    uint simd_lid [[thread_index_in_simdgroup]]) {
++  constexpr int tgp_size = WM * WN * SIMD_SIZE;
++  constexpr int pack_factor_1 = get_pack_factor<8, bits_1>();
++  constexpr int pack_factor_3 = get_pack_factor<8, bits_3>();
++  constexpr int bytes_per_pack = get_bytes_per_pack();
++  constexpr int BK_padded = BK + 16 / sizeof(T);
++
++  threadgroup T Xs[BM * BK_padded];
++  threadgroup T Ws1[BN * BK_padded];
++  threadgroup T Ws3[BN * BK_padded];
++
++  using mma_t = mlx::steel::BlockMMA<
++      T, T, BM, BN, BK, WM, WN, false, true, BK_padded, BK_padded>;
++  using loader_x_t =
++      mlx::steel::BlockLoader<T, BM, BK, BK_padded, 1, tgp_size>;
++  using loader_1_t = QuantizedBlockLoader<
++      T, BN, BK, BK_padded, 1, tgp_size, group_size_1, bits_1>;
++  using loader_3_t = QuantizedBlockLoader<
++      T, BN, BK, BK_padded, 1, tgp_size, group_size_3, bits_3>;
++
++  const int K_w1 = K * bytes_per_pack / pack_factor_1;
++  const int K_w3 = K * bytes_per_pack / pack_factor_3;
++  const int K_g1 = K / group_size_1;
++  const int K_g3 = K / group_size_3;
++  const int y_row = tid.y * BM;
++  const int y_col = tid.x * BN;
++  const short num_els = min(BM, M - y_row);
++  const short num_outs = min(BN, N - y_col);
++
++  auto wl1 = (const device uint8_t*)w1 + y_col * K_w1;
++  auto wl3 = (const device uint8_t*)w3 + y_col * K_w3;
++  scales1 += y_col * K_g1;
++  scales3 += y_col * K_g3;
++  x += y_row * static_cast<int64_t>(K);
++  y += y_row * static_cast<int64_t>(N) + y_col;
++
++  loader_x_t loader_x(x, K, Xs, simd_gid, simd_lid);
++  loader_1_t loader1(wl1, scales1, K, Ws1, simd_gid, simd_lid);
++  loader_3_t loader3(wl3, scales3, K, Ws3, simd_gid, simd_lid);
++  mma_t gate(simd_gid, simd_lid);
++  mma_t up(simd_gid, simd_lid);
++
++  for (int k = 0; k < K; k += BK) {
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    if (num_els < BM) {
++      loader_x.load_safe(short2(BK, num_els));
++    } else {
++      loader_x.load_unsafe();
++    }
++    if (!aligned_N && num_outs < BN) {
++      loader1.load_safe(short2(BK, num_outs));
++      loader3.load_safe(short2(BK, num_outs));
++    } else {
++      loader1.load_unsafe();
++      loader3.load_unsafe();
++    }
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++    gate.mma(Xs, Ws1);
++    up.mma(Xs, Ws3);
++    loader_x.next();
++    loader1.next();
++    loader3.next();
++  }
++
++  STEEL_PRAGMA_UNROLL
++  for (short i = 0; i < decltype(gate.Ctile)::kElemsPerTile; ++i) {
++    float value = float(gate.Ctile.elems()[i]);
++    gate.Ctile.elems()[i] =
++        T(value / (1.0f + metal::exp(-value)) * float(up.Ctile.elems()[i]));
++  }
++
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if (num_els < BM || num_outs < BN) {
++    gate.store_result_safe(y, N, short2(num_outs, num_els));
++  } else {
++    gate.store_result(y, N);
++  }
++}
++
+ template <
+     typename T,
+     const int group_size,
+@@ -751,12 +879,19 @@ template <
+     const bool aligned_N,
+     const int BM = 32,
+     const int BK = 32,
+-    const int BN = 32>
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2,
++    const bool add_residual = false,
++    const bool use_lut = false,
++    const bool trim_endpoint_barriers = false,
++    const bool use_half2_decode = false>
+ METAL_FUNC void fp_qmm_t_impl(
+     const device uint32_t* w,
+     const device uint8_t* scales,
+     const device T* x,
+     device T* y,
++    const device T* residual,
+     threadgroup T* Xs,
+     threadgroup T* Ws,
+     const constant int& K,
+@@ -772,8 +907,6 @@ METAL_FUNC void fp_qmm_t_impl(
+ 
+   (void)lid;
+ 
+-  constexpr int WM = 2;
+-  constexpr int WN = 2;
+   constexpr int pack_factor = get_pack_factor<8, bits>();
+   constexpr int bytes_per_pack = get_bytes_per_pack();
+ 
+@@ -792,7 +925,9 @@ METAL_FUNC void fp_qmm_t_impl(
+       1,
+       WM * WN * SIMD_SIZE,
+       group_size,
+-      bits>;
++      bits,
++      use_lut,
++      use_half2_decode>;
+ 
+   // Set the block
+   const int K_w = K * bytes_per_pack / pack_factor;
+@@ -806,6 +941,9 @@ METAL_FUNC void fp_qmm_t_impl(
+   wl += y_col * K_w;
+   scales += y_col * K_g;
+   y += y_row * static_cast<int64_t>(N) + y_col;
++  if constexpr (add_residual) {
++    residual += y_row * static_cast<int64_t>(N) + y_col;
++  }
+ 
+   // Make the x loader and mma operation
+   const short num_els = min(BM, M - y_row);
+@@ -848,21 +986,50 @@ METAL_FUNC void fp_qmm_t_impl(
+         loader_w.next();
+       }
+     } else {
+-      for (int k = 0; k < K_eff; k += BK) {
+-        threadgroup_barrier(mem_flags::mem_threadgroup);
++      if constexpr (trim_endpoint_barriers) {
++        // The first load cannot race with an earlier MMA and the final register
++        // tile does not need a threadgroup fence before being stored. Hoist
++        // those endpoint barriers while retaining every inter-tile fence.
+         loader_x.load_unsafe();
+         loader_w.load_unsafe();
+         threadgroup_barrier(mem_flags::mem_threadgroup);
+-
++        for (int k = BK; k < K_eff; k += BK) {
++          mma_op.mma(Xs, Ws);
++          threadgroup_barrier(mem_flags::mem_threadgroup);
++          loader_x.next();
++          loader_w.next();
++          loader_x.load_unsafe();
++          loader_w.load_unsafe();
++          threadgroup_barrier(mem_flags::mem_threadgroup);
++        }
+         mma_op.mma(Xs, Ws);
+-        loader_x.next();
+-        loader_w.next();
++      } else {
++        for (int k = 0; k < K_eff; k += BK) {
++          threadgroup_barrier(mem_flags::mem_threadgroup);
++          loader_x.load_unsafe();
++          loader_w.load_unsafe();
++          threadgroup_barrier(mem_flags::mem_threadgroup);
++          mma_op.mma(Xs, Ws);
++          loader_x.next();
++          loader_w.next();
++        }
+       }
+     }
+   }
+ 
+   // Store results to device memory
+-  threadgroup_barrier(mem_flags::mem_threadgroup);
++  if constexpr (!trim_endpoint_barriers) {
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  if constexpr (add_residual) {
++    mlx::steel::TransformAdd<T, float> add_op(1.0f, 1.0f);
++    if (num_els < BM || num_outs < BN) {
++      mma_op.apply_epilogue_safe(
++          residual, N, 1, short2(num_outs, num_els), add_op);
++    } else {
++      mma_op.apply_epilogue(residual, N, 1, add_op);
++    }
++  }
+   if (num_els < BM || num_outs < BN) {
+     mma_op.store_result_safe(y, N, short2(num_outs, num_els));
+   } else {
+@@ -1362,7 +1529,12 @@ template <
+     const bool batched,
+     const int BM = 32,
+     const int BK = 32,
+-    const int BN = 32>
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2,
++    const bool use_lut = false,
++    const bool trim_endpoint_barriers = false,
++    const bool use_half2_decode = false>
+ [[kernel]] void fp_qmm_t(
+     const device uint32_t* w,
+     const device uint8_t* scales,
+@@ -1405,8 +1577,52 @@ template <
+         s_strides,
+         tid);
+   }
+-  fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN>(
+-      w, scales, x, y, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
++  fp_qmm_t_impl<
++      T,
++      group_size,
++      bits,
++      aligned_N,
++      BM,
++      BK,
++      BN,
++      WM,
++      WN,
++      false,
++      use_lut,
++      trim_endpoint_barriers,
++      use_half2_decode>(
++      w, scales, x, y, nullptr, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
++}
++
++template <
++    typename T,
++    const int group_size,
++    const int bits,
++    const bool aligned_N,
++    const int BM = 32,
++    const int BK = 32,
++    const int BN = 32,
++    const int WM = 2,
++    const int WN = 2>
++[[kernel]] void fp_qmm_t_residual(
++    const device uint32_t* w,
++    const device uint8_t* scales,
++    const device T* x,
++    const device T* residual,
++    device T* y,
++    const constant int& K,
++    const constant int& N,
++    const constant int& M,
++    uint3 tid [[threadgroup_position_in_grid]],
++    uint lid [[thread_index_in_threadgroup]],
++    uint simd_gid [[simdgroup_index_in_threadgroup]],
++    uint simd_lid [[thread_index_in_simdgroup]]) {
++  constexpr int BK_padded = BK + 16 / sizeof(T);
++  threadgroup T Xs[BM * BK_padded];
++  threadgroup T Ws[BN * BK_padded];
++  fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN, WM, WN, true>(
++      w, scales, x, y, residual, Xs, Ws, K, N, M, K,
++      tid, lid, simd_gid, simd_lid);
+ }
+ 
+ template <
+@@ -1682,7 +1898,7 @@ template <
+       s_strides,
+       tid);
+   fp_qmm_t_impl<T, group_size, bits, aligned_N, BM, BK, BN>(
+-      w, scales, x, y, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
++      w, scales, x, y, nullptr, Xs, Ws, K, N, M, K, tid, lid, simd_gid, simd_lid);
+ }
+ 
+ template <
+@@ -1727,6 +1943,7 @@ template <
+       scales,
+       x,
+       y,
++      nullptr,
+       Xs,
+       Ws,
+       K,
+diff --git a/mlx/backend/metal/kernels/fp_quantized_nax.h b/mlx/backend/metal/kernels/fp_quantized_nax.h
+index 0ea6af1..ae7ee43 100644
+--- a/mlx/backend/metal/kernels/fp_quantized_nax.h
++++ b/mlx/backend/metal/kernels/fp_quantized_nax.h
+@@ -330,6 +330,147 @@ METAL_FUNC void fp_qmm_t_impl(
+   });
+ }
+ 
++template <
++    typename T,
++    const int group_size_1,
++    const int bits_1,
++    const int group_size_3,
++    const int bits_3,
++    const bool aligned_N,
++    const int BM = 64,
++    const int BK = 64,
++    const int BN = 64,
++    const int WM = 2,
++    const int WN = 2,
++    typename Wtype = bfloat>
++[[kernel]] void fp_dual_qmm_t_swiglu_nax(
++    const device uint32_t* w1,
++    const device uint8_t* scales1,
++    const device uint32_t* w3,
++    const device uint8_t* scales3,
++    const device T* x,
++    device T* y,
++    const constant int& K,
++    const constant int& N,
++    const constant int& M,
++    uint3 tid [[threadgroup_position_in_grid]],
++    uint lid [[thread_index_in_threadgroup]],
++    uint simd_gid [[simdgroup_index_in_threadgroup]],
++    uint simd_lid [[thread_index_in_simdgroup]]) {
++  constexpr int BK_padded = BK + 16 / sizeof(Wtype);
++  constexpr int tgp_size = WM * WN * SIMD_SIZE;
++  constexpr int pack_factor_1 = get_pack_factor<8, bits_1>();
++  constexpr int pack_factor_3 = get_pack_factor<8, bits_3>();
++  constexpr int bytes_per_pack = get_bytes_per_pack();
++
++  threadgroup Wtype Ws1[BN * BK_padded];
++  threadgroup Wtype Ws3[BN * BK_padded];
++
++  using loader_1_t = QuantizedBlockLoader<
++      Wtype, BN, BK, BK_padded, 1, tgp_size, group_size_1, bits_1>;
++  using loader_3_t = QuantizedBlockLoader<
++      Wtype, BN, BK, BK_padded, 1, tgp_size, group_size_3, bits_3>;
++
++  const int K_w1 = K * bytes_per_pack / pack_factor_1;
++  const int K_w3 = K * bytes_per_pack / pack_factor_3;
++  const int K_g1 = K / group_size_1;
++  const int K_g3 = K / group_size_3;
++  const int y_row = tid.y * BM;
++  const int y_col = tid.x * BN;
++
++  auto wl1 = (const device uint8_t*)w1 + y_col * K_w1;
++  auto wl3 = (const device uint8_t*)w3 + y_col * K_w3;
++  scales1 += y_col * K_g1;
++  scales3 += y_col * K_g3;
++  x += y_row * static_cast<int64_t>(K);
++  y += y_row * static_cast<int64_t>(N) + y_col;
++
++  loader_1_t loader1(wl1, scales1, K, Ws1, simd_gid, simd_lid);
++  loader_3_t loader3(wl3, scales3, K, Ws3, simd_gid, simd_lid);
++
++  constexpr short SM = BM / WM;
++  constexpr short SN = BN / WN;
++  constexpr short SK = 32;
++  constexpr short TM = SM / 16;
++  constexpr short TN = SN / 16;
++  constexpr short TK = SK / 16;
++  const short tm = SM * (simd_gid / WN);
++  const short tn = SN * (simd_gid % WN);
++  const short sgp_sm = min(int(SM), M - (y_row + tm));
++  const bool is_unaligned_sm = sgp_sm != SM;
++  const short sgp_sn = aligned_N ? SN : min(int(SN), N - (y_col + tn));
++  const short tgp_bn = aligned_N ? BN : min(BN, int(N - y_col));
++  const bool is_unaligned_bn = aligned_N ? false : tgp_bn != BN;
++
++  NAXTile<float, TM, TN> gate;
++  NAXTile<float, TM, TN> up;
++  gate.clear();
++  up.clear();
++  x += tm * K;
++
++  dispatch_bool(!is_unaligned_sm, [&](auto kAlignedM) {
++    dispatch_bool(aligned_N || !is_unaligned_bn, [&](auto kAlignedN) {
++      for (int k = 0; k < K; k += BK) {
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++        if constexpr (kAlignedN.value) {
++          loader1.load_unsafe();
++          loader3.load_unsafe();
++        } else {
++          loader1.load_safe(short2(BK, tgp_bn));
++          loader3.load_safe(short2(BK, tgp_bn));
++        }
++        threadgroup_barrier(mem_flags::mem_threadgroup);
++
++        STEEL_PRAGMA_NO_UNROLL
++        for (int kk1 = 0; kk1 < BK; kk1 += SK) {
++          NAXTile<T, TM, TK> Atile;
++          NAXTile<Wtype, TN, TK> Bgate;
++          NAXTile<Wtype, TN, TK> Bup;
++          if constexpr (kAlignedM.value) {
++            Atile.load(x + kk1, K);
++          } else {
++            Atile.load_safe(x + kk1, K, short2(SK, sgp_sm));
++          }
++          Bgate.template load<Wtype, BK_padded, 1>(
++              Ws1 + tn * BK_padded + kk1);
++          Bup.template load<Wtype, BK_padded, 1>(
++              Ws3 + tn * BK_padded + kk1);
++          tile_matmad_nax(
++              gate,
++              Atile,
++              metal::bool_constant<false>{},
++              Bgate,
++              metal::bool_constant<true>{});
++          tile_matmad_nax(
++              up,
++              Atile,
++              metal::bool_constant<false>{},
++              Bup,
++              metal::bool_constant<true>{});
++        }
++        x += BK;
++        loader1.next();
++        loader3.next();
++      }
++
++      STEEL_PRAGMA_UNROLL
++      for (short i = 0; i < gate.kElemsPerTile; ++i) {
++        float value = gate.elems()[i];
++        gate.elems()[i] = value / (1.0f + metal::exp(-value)) * up.elems()[i];
++      }
++
++      threadgroup_barrier(mem_flags::mem_threadgroup);
++      if constexpr (kAlignedM.value && kAlignedN.value) {
++        gate.store(y + tm * N + tn, N);
++      } else if (kAlignedM.value && sgp_sn == SN) {
++        gate.store(y + tm * N + tn, N);
++      } else {
++        gate.store_safe(y + tm * N + tn, N, short2(sgp_sn, sgp_sm));
++      }
++    });
++  });
++}
++
+ template <
+     typename T,
+     const int group_size,
+diff --git a/mlx/backend/metal/matmul.cpp b/mlx/backend/metal/matmul.cpp
+index 87d2bf5..560fef4 100644
+--- a/mlx/backend/metal/matmul.cpp
++++ b/mlx/backend/metal/matmul.cpp
+@@ -372,6 +372,98 @@ void steel_matmul_regular_axpby(
+   char devc = d.get_architecture().back();
+   GEMM_TPARAM_MACRO(devc)
+ 
++  // Experimental shape sweeps for the calibrated LFM2.5 dense-weight cache.
++  // These remain opt-in so the stock MLX scheduler is the zero-env control.
++  bm = env::get_var("MLX_GEMM_BM", bm);
++  bn = env::get_var("MLX_GEMM_BN", bn);
++  bk = env::get_var("MLX_GEMM_BK", bk);
++  wm = env::get_var("MLX_GEMM_WM", wm);
++  wn = env::get_var("MLX_GEMM_WN", wn);
++  if (env::get_var("MLX_GEMM_SHAPE_POLICY", "") == "lfm25_350m_dense" &&
++      !transpose_a && transpose_b && a.dtype() == bfloat16 && K == 1024) {
++    // Only retain exact geometries whose round-robin isolated sweeps beat the
++    // stock applegpu_g16s tile materially and bit-exactly.
++    if (M == 128 && (N == 512 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 128 && N == 4608) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 256 && (N == 3072 || N == 4608)) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 384 && N == 4608) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 384 && N == 1024) {
++      bm = 64;
++      bn = 64;
++      bk = 16;
++      wm = 1;
++      wn = 2;
++    } else if (M == 384 && N == 3072) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 512 && (N == 3072 || N == 4608)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 768 && (N == 512 || N == 1024)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 768 && N == 3072) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 1024 && (N == 1024 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 1536) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 2048 && (N == 512 || N == 1024 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 3072 && N == 1024) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    }
++  }
++
+   // Prepare kernel name
+   std::ostringstream kname;
+ 
+diff --git a/mlx/backend/metal/quantized.cpp b/mlx/backend/metal/quantized.cpp
+index 62d4871..fe87487 100644
+--- a/mlx/backend/metal/quantized.cpp
++++ b/mlx/backend/metal/quantized.cpp
+@@ -805,16 +805,258 @@ void qmm(
+ 
+   int B = out.size() / M / N;
+ 
+-  int wm = 2;
+-  int wn = 2;
+-  int bm = 32;
+-  int bn = 32;
++  int wm = env::get_var("MLX_QMM_WM", 2);
++  int wn = env::get_var("MLX_QMM_WN", 2);
++  int bm = env::get_var("MLX_QMM_BM", 32);
++  int bn = env::get_var("MLX_QMM_BN", 32);
++  int bk = env::get_var("MLX_QMM_BK", 32);
++  if (env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m" &&
++      transpose && group_size == 32 && (mode == "mxfp4" || mode == "mxfp8")) {
++    // Measured on applegpu_g16s with the exact LFM2.5 Encoder 350M projection
++    // geometries. Keep BK fixed because wider loader assignments regressed.
++    bk = 32;
++    if (M == 384) {
++      if (N == 512) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      } else if (N == 1024) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 512) {
++      if (N == 4608 || (N == 1024 && K == 1024 && mode == "mxfp8")) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else if (N == 1024 && K == 4608) {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 2;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 1536) {
++      if (N == 4608) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      } else {
++        bm = 64;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      }
++    } else if (M == 3072) {
++      if (N == 512) {
++        bm = 64;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      } else if (N == 1024 && K == 4608) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else if (N == 1024 && mode == "mxfp8") {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      }
++    } else if (M == 6144) {
++      if (N >= 3072 || K == 4608) {
++        bm = 64;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      } else if (N == 512 || (N == 1024 && mode == "mxfp8")) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      }
++    }
++  }
++  if (env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16" &&
++      x.dtype() == float16 && transpose && group_size == 32 &&
++      (mode == "mxfp4" || mode == "mxfp8")) {
++    // Exact half-QMM projection geometry sweep on applegpu_g16s. The half
++    // accumulator/register balance differs enough from bfloat that reusing the
++    // bfloat policy leaves 2-6% on the table at large flattened M.
++    bk = 32;
++    if (M == 384) {
++      if (N == 512) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      } else if (N == 1024) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 512) {
++      if (N == 4608 || (N == 1024 && K == 1024 && mode == "mxfp8")) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else if (N == 1024 && K == 4608) {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 2;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 768) {
++      if (N == 4608) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 2;
++      } else if (N == 3072) {
++        bm = 32;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      } else if (N == 1024 && mode == "mxfp8") {
++        bm = 64;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else if (N == 512) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      }
++    } else if (M == 1536) {
++      if (N == 4608 || N == 3072) {
++        bm = 64;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else if (N == 512) {
++        bm = 64;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 2048) {
++      if (N == 4608 || K == 4608) {
++        bm = 64;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else if (N == 512) {
++        bm = 32;
++        bn = 64;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 3072) {
++      if (N == 4608) {
++        bm = 64;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    } else if (M == 6144) {
++      if (N == 4608) {
++        bm = 64;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else if (N == 1024 && mode == "mxfp8") {
++        bm = 32;
++        bn = 64;
++        wm = 2;
++        wn = 2;
++      } else if (N == 512) {
++        bm = 64;
++        bn = 32;
++        wm = 1;
++        wn = 4;
++      } else {
++        bm = 32;
++        bn = 32;
++        wm = 2;
++        wn = 1;
++      }
++    }
++  }
++  int fp4_lut_setting = env::get_var("MLX_QMM_FP4_LUT", 0);
++  bool fp4_lut = transpose && bits == 4 && x.dtype() == float16 &&
++      (fp4_lut_setting > 0 ||
++       (fp4_lut_setting == 0 && M == 3072 &&
++        env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16"));
++  int trim_barrier_setting =
++      env::get_var("MLX_QMM_TRIM_ENDPOINT_BARRIERS", 0);
++  bool trim_endpoint_barriers = transpose &&
++      (trim_barrier_setting > 0 ||
++       (trim_barrier_setting == 0 && x.dtype() == float16 &&
++        env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16"));
++  int half2_decode_setting = env::get_var("MLX_QMM_FP4_HALF2_DECODE", 0);
++  bool half2_decode = transpose && bits == 4 && x.dtype() == float16 &&
++      (half2_decode_setting > 0 ||
++       (half2_decode_setting == 0 && !fp4_lut &&
++        env::get_var("MLX_QMM_SHAPE_POLICY", "") == "lfm25_350m_fp16"));
+   MTL::Size group_dims(32, wn, wm);
+   MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, B);
+ 
+   std::string kname;
+   kname.reserve(64);
+-  bool aligned = N % 32 == 0;
++  bool aligned = N % bn == 0;
+   bool batched = B > 1;
+   std::string type_string = get_type_string(x.dtype());
+   concatenate(
+@@ -825,6 +1067,19 @@ void qmm(
+       group_size,
+       "_b_",
+       bits,
++      "_bm_",
++      bm,
++      "_bn_",
++      bn,
++      "_bk_",
++      bk,
++      "_wm_",
++      wm,
++      "_wn_",
++      wn,
++      fp4_lut ? "_fp4_lut_1" : "_fp4_lut_0",
++      trim_endpoint_barriers ? "_trim_barriers_1" : "_trim_barriers_0",
++      half2_decode ? "_half2_decode_1" : "_half2_decode_0",
+       transpose ? (aligned ? "_alN_true" : "_alN_false") : "",
+       batched ? "_batch_1" : "_batch_0");
+   std::string template_def;
+@@ -839,7 +1094,15 @@ void qmm(
+         group_size,
+         bits,
+         aligned,
+-        batched);
++        batched,
++        bm,
++        bk,
++        bn,
++        wm,
++        wn,
++        fp4_lut,
++        trim_endpoint_barriers,
++        half2_decode);
+   } else {
+     kernel = get_quantized_kernel_wrapped(
+         d, kname, "qmm_n", mode, type_string, group_size, bits, batched);
+@@ -1552,6 +1815,161 @@ void QuantizedMatmul::eval_gpu(const std::vector<array>& inputs, array& out) {
+   return;
+ }
+ 
++void fast::DualQuantizedSwiGLU::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& s = stream();
++  auto& d = metal::device(s.device);
++  auto& out = outputs[0];
++  out.set_data(allocator::malloc(out.nbytes()));
++
++  array x = ensure_row_contiguous_matrix(inputs[0], d, s);
++  array w1 = ensure_row_contiguous_matrix(inputs[1], d, s);
++  array scales1 = ensure_row_contiguous_matrix(inputs[2], d, s);
++  array w3 = ensure_row_contiguous_matrix(inputs[3], d, s);
++  array scales3 = ensure_row_contiguous_matrix(inputs[4], d, s);
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = out.shape(-1);
++
++  int bm = env::get_var("MLX_DUAL_QMM_BM", 32);
++  int bn = env::get_var("MLX_DUAL_QMM_BN", 32);
++  int bk = env::get_var("MLX_DUAL_QMM_BK", 32);
++  int wm = env::get_var("MLX_DUAL_QMM_WM", 2);
++  int wn = env::get_var("MLX_DUAL_QMM_WN", 2);
++  bool aligned = N % bn == 0;
++  if (K % bk != 0 || !aligned) {
++    throw std::runtime_error(
++        "DualQuantizedSwiGLU requires aligned Metal matrices");
++  }
++
++  std::string kname;
++  concatenate(
++      kname,
++      "fp_dual_qmm_t_swiglu_",
++      get_type_string(x.dtype()),
++      "_gs1_", group_size1(),
++      "_b1_", bits1(),
++      "_gs3_", group_size3(),
++      "_b3_", bits3());
++  concatenate(
++      kname,
++      "_bm_", bm,
++      "_bn_", bn,
++      "_bk_", bk,
++      "_wm_", wm,
++      "_wn_", wn);
++  auto template_def = get_template_definition(
++      kname,
++      "fp_dual_qmm_t_swiglu",
++      get_type_string(x.dtype()),
++      group_size1(),
++      bits1(),
++      group_size3(),
++      bits3(),
++      aligned,
++      bm,
++      bk,
++      bn,
++      wm,
++      wn);
++  auto kernel = get_quantized_kernel(
++      d, kname, template_def, quantization_mode_to_string(mode1()));
++
++  auto& compute_encoder = metal::get_command_encoder(s);
++  compute_encoder.set_compute_pipeline_state(kernel);
++  int c = 0;
++  compute_encoder.set_input_array(w1, c++);
++  compute_encoder.set_input_array(scales1, c++);
++  compute_encoder.set_input_array(w3, c++);
++  compute_encoder.set_input_array(scales3, c++);
++  compute_encoder.set_input_array(x, c++);
++  compute_encoder.set_output_array(out, c++);
++  compute_encoder.set_bytes(K, c++);
++  compute_encoder.set_bytes(N, c++);
++  compute_encoder.set_bytes(M, c++);
++
++  MTL::Size group_dims(32, wn, wm);
++  MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, 1);
++  compute_encoder.dispatch_threadgroups(grid_dims, group_dims);
++}
++
++void fast::QuantizedMatmulResidual::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& s = stream();
++  auto& d = metal::device(s.device);
++  auto& out = outputs[0];
++  out.set_data(allocator::malloc(out.nbytes()));
++
++  array x = ensure_row_contiguous_matrix(inputs[0], d, s);
++  array w = ensure_row_contiguous_matrix(inputs[1], d, s);
++  array scales = ensure_row_contiguous_matrix(inputs[2], d, s);
++  array residual = ensure_row_contiguous_matrix(inputs[3], d, s);
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = out.shape(-1);
++
++  int bm = env::get_var(
++      "MLX_RESIDUAL_QMM_BM", env::get_var("MLX_QMM_BM", 32));
++  int bn = env::get_var(
++      "MLX_RESIDUAL_QMM_BN", env::get_var("MLX_QMM_BN", 32));
++  int bk = env::get_var(
++      "MLX_RESIDUAL_QMM_BK", env::get_var("MLX_QMM_BK", 32));
++  int wm = env::get_var(
++      "MLX_RESIDUAL_QMM_WM", env::get_var("MLX_QMM_WM", 2));
++  int wn = env::get_var(
++      "MLX_RESIDUAL_QMM_WN", env::get_var("MLX_QMM_WN", 2));
++  bool aligned = N % bn == 0;
++  if (K % bk != 0 || !aligned) {
++    throw std::runtime_error(
++        "QuantizedMatmulResidual requires aligned Metal matrices");
++  }
++
++  std::string kname;
++  concatenate(
++      kname,
++      "fp_qmm_t_residual_",
++      get_type_string(x.dtype()),
++      "_gs_", group_size(),
++      "_b_", bits(),
++      "_bm_", bm,
++      "_bn_", bn,
++      "_bk_", bk,
++      "_wm_", wm,
++      "_wn_", wn);
++  auto template_def = get_template_definition(
++      kname,
++      "fp_qmm_t_residual",
++      get_type_string(x.dtype()),
++      group_size(),
++      bits(),
++      aligned,
++      bm,
++      bk,
++      bn,
++      wm,
++      wn);
++  auto kernel = get_quantized_kernel(
++      d, kname, template_def, quantization_mode_to_string(mode()));
++
++  auto& compute_encoder = metal::get_command_encoder(s);
++  compute_encoder.set_compute_pipeline_state(kernel);
++  int c = 0;
++  compute_encoder.set_input_array(w, c++);
++  compute_encoder.set_input_array(scales, c++);
++  compute_encoder.set_input_array(x, c++);
++  compute_encoder.set_input_array(residual, c++);
++  compute_encoder.set_output_array(out, c++);
++  compute_encoder.set_bytes(K, c++);
++  compute_encoder.set_bytes(N, c++);
++  compute_encoder.set_bytes(M, c++);
++
++  MTL::Size group_dims(32, wn, wm);
++  MTL::Size grid_dims((N + bn - 1) / bn, (M + bm - 1) / bm, 1);
++  compute_encoder.dispatch_threadgroups(grid_dims, group_dims);
++}
++
+ void GatherQMM::eval_gpu(const std::vector<array>& inputs, array& out) {
+   auto& s = stream();
+   auto& d = metal::device(s.device);
+diff --git a/mlx/fast.cpp b/mlx/fast.cpp
+index a668fe9..37dcf61 100644
+--- a/mlx/fast.cpp
++++ b/mlx/fast.cpp
+@@ -10,6 +10,115 @@
+ 
+ namespace mlx::core::fast {
+ 
++array dual_quantized_swiglu(
++    const array& x,
++    const array& w1,
++    const array& scales1,
++    const array& w3,
++    const array& scales3,
++    int group_size1,
++    int bits1,
++    const std::string& mode1,
++    int group_size3,
++    int bits3,
++    const std::string& mode3,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  auto qmode1 = string_to_quantization_mode(mode1);
++  auto qmode3 = string_to_quantization_mode(mode3);
++  if ((qmode1 != QuantizationMode::Mxfp4 &&
++       qmode1 != QuantizationMode::Mxfp8) ||
++      (qmode3 != QuantizationMode::Mxfp4 &&
++       qmode3 != QuantizationMode::Mxfp8)) {
++    throw std::invalid_argument(
++        "[dual_quantized_swiglu] only MXFP4 and MXFP8 are supported");
++  }
++  if (x.ndim() < 2 || w1.ndim() != 2 || w3.ndim() != 2 ||
++      w1.shape(0) != w3.shape(0)) {
++    throw std::invalid_argument("[dual_quantized_swiglu] incompatible matrix shapes");
++  }
++  int K = x.shape(-1);
++  int N = w1.shape(0);
++  if (K % 64 != 0 || N % 64 != 0 ||
++      w1.shape(1) * 32 / bits1 != K || w3.shape(1) * 32 / bits3 != K) {
++    throw std::invalid_argument(
++        "[dual_quantized_swiglu] requires aligned transposed MX matrices");
++  }
++
++  auto fallback = [=](const std::vector<array>& inputs) {
++    auto gate = quantized_matmul(
++        inputs[0], inputs[1], inputs[2], std::nullopt, true,
++        group_size1, bits1, mode1, s);
++    auto up = quantized_matmul(
++        inputs[0], inputs[3], inputs[4], std::nullopt, true,
++        group_size3, bits3, mode3, s);
++    gate = multiply(gate, sigmoid(gate, s), s);
++    return std::vector<array>{multiply(gate, up, s)};
++  };
++
++  std::vector<array> inputs{x, w1, scales1, w3, scales3};
++  if (s.device != Device::gpu) {
++    return fallback(inputs)[0];
++  }
++  auto shape = x.shape();
++  shape.back() = N;
++  return array(
++      std::move(shape),
++      x.dtype(),
++      std::make_shared<DualQuantizedSwiGLU>(
++          s, fallback, group_size1, bits1, qmode1,
++          group_size3, bits3, qmode3),
++      std::move(inputs));
++}
++
++array quantized_matmul_residual(
++    const array& x,
++    const array& w,
++    const array& scales,
++    const array& residual,
++    int group_size,
++    int bits,
++    const std::string& mode,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  auto qmode = string_to_quantization_mode(mode);
++  if (qmode != QuantizationMode::Mxfp4 && qmode != QuantizationMode::Mxfp8) {
++    throw std::invalid_argument(
++        "[quantized_matmul_residual] only MXFP4 and MXFP8 are supported");
++  }
++  if (x.ndim() < 2 || w.ndim() != 2 || residual.ndim() != x.ndim()) {
++    throw std::invalid_argument(
++        "[quantized_matmul_residual] incompatible matrix ranks");
++  }
++  int K = x.shape(-1);
++  int N = w.shape(0);
++  auto shape = x.shape();
++  shape.back() = N;
++  if (K % 32 != 0 || N % 32 != 0 || w.shape(1) * 32 / bits != K ||
++      residual.shape() != shape || residual.dtype() != x.dtype()) {
++    throw std::invalid_argument(
++        "[quantized_matmul_residual] requires aligned transposed MX matrices "
++        "and an output-shaped residual");
++  }
++
++  auto fallback = [=](const std::vector<array>& inputs) {
++    auto projected = quantized_matmul(
++        inputs[0], inputs[1], inputs[2], std::nullopt, true,
++        group_size, bits, mode, s);
++    return std::vector<array>{add(projected, inputs[3], s)};
++  };
++  std::vector<array> inputs{x, w, scales, residual};
++  if (s.device != Device::gpu) {
++    return fallback(inputs)[0];
++  }
++  return array(
++      std::move(shape),
++      x.dtype(),
++      std::make_shared<QuantizedMatmulResidual>(
++          s, fallback, group_size, bits, qmode),
++      std::move(inputs));
++}
++
+ std::vector<array> Custom::vjp(
+     const std::vector<array>& primals,
+     const std::vector<array>& cotangents,
+@@ -955,4 +1064,17 @@ bool ConvertFP8::is_equivalent(const Primitive& other) const {
+   return to_fp8_ == a_other.to_fp8_;
+ }
+ 
++bool DualQuantizedSwiGLU::is_equivalent(const Primitive& other) const {
++  const auto& value = static_cast<const DualQuantizedSwiGLU&>(other);
++  return group_size1_ == value.group_size1_ && bits1_ == value.bits1_ &&
++      mode1_ == value.mode1_ && group_size3_ == value.group_size3_ &&
++      bits3_ == value.bits3_ && mode3_ == value.mode3_;
++}
++
++bool QuantizedMatmulResidual::is_equivalent(const Primitive& other) const {
++  const auto& value = static_cast<const QuantizedMatmulResidual&>(other);
++  return group_size_ == value.group_size_ && bits_ == value.bits_ &&
++      mode_ == value.mode_;
++}
++
+ } // namespace mlx::core::fast
+diff --git a/mlx/fast.h b/mlx/fast.h
+index 934fadc..6a755f0 100644
+--- a/mlx/fast.h
++++ b/mlx/fast.h
+@@ -55,6 +55,30 @@ MLX_API array scaled_dot_product_attention(
+     const std::optional<array>& sinks = {},
+     StreamOrDevice s = {});
+ 
++MLX_API array dual_quantized_swiglu(
++    const array& x,
++    const array& w1,
++    const array& scales1,
++    const array& w3,
++    const array& scales3,
++    int group_size1,
++    int bits1,
++    const std::string& mode1,
++    int group_size3,
++    int bits3,
++    const std::string& mode3,
++    StreamOrDevice s = {});
++
++MLX_API array quantized_matmul_residual(
++    const array& x,
++    const array& w,
++    const array& scales,
++    const array& residual,
++    int group_size,
++    int bits,
++    const std::string& mode,
++    StreamOrDevice s = {});
++
+ using TemplateArg = std::variant<int, bool, Dtype>;
+ using ScalarArg = std::variant<bool, int, float>;
+ 
+diff --git a/mlx/fast_primitives.h b/mlx/fast_primitives.h
+index 0d2f861..6b54c21 100644
+--- a/mlx/fast_primitives.h
++++ b/mlx/fast_primitives.h
+@@ -429,4 +429,112 @@ class CustomKernel : public Primitive {
+   CompileOptions::Data compile_options_;
+ };
+ 
++class DualQuantizedSwiGLU : public Custom {
++ public:
++  DualQuantizedSwiGLU(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback,
++      int group_size1,
++      int bits1,
++      QuantizationMode mode1,
++      int group_size3,
++      int bits3,
++      QuantizationMode mode3)
++      : Custom(stream, std::move(fallback)),
++        group_size1_(group_size1),
++        bits1_(bits1),
++        mode1_(mode1),
++        group_size3_(group_size3),
++        bits3_(bits3),
++        mode3_(mode3) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error("DualQuantizedSwiGLU only runs on GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(DualQuantizedSwiGLU)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(
++        nullptr,
++        group_size1_,
++        bits1_,
++        mode1_,
++        group_size3_,
++        bits3_,
++        mode3_);
++  }
++
++  int group_size1() const {
++    return group_size1_;
++  }
++  int bits1() const {
++    return bits1_;
++  }
++  QuantizationMode mode1() const {
++    return mode1_;
++  }
++  int group_size3() const {
++    return group_size3_;
++  }
++  int bits3() const {
++    return bits3_;
++  }
++  QuantizationMode mode3() const {
++    return mode3_;
++  }
++
++ private:
++  int group_size1_;
++  int bits1_;
++  QuantizationMode mode1_;
++  int group_size3_;
++  int bits3_;
++  QuantizationMode mode3_;
++};
++
++class QuantizedMatmulResidual : public Custom {
++ public:
++  QuantizedMatmulResidual(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback,
++      int group_size,
++      int bits,
++      QuantizationMode mode)
++      : Custom(stream, std::move(fallback)),
++        group_size_(group_size),
++        bits_(bits),
++        mode_(mode) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error("QuantizedMatmulResidual only runs on GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(QuantizedMatmulResidual)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr, group_size_, bits_, mode_);
++  }
++  int group_size() const {
++    return group_size_;
++  }
++  int bits() const {
++    return bits_;
++  }
++  QuantizationMode mode() const {
++    return mode_;
++  }
++
++ private:
++  int group_size_;
++  int bits_;
++  QuantizationMode mode_;
++};
++
+ } // namespace mlx::core::fast
+diff --git a/python/src/fast.cpp b/python/src/fast.cpp
+index cd30b0b..1cd2143 100644
+--- a/python/src/fast.cpp
++++ b/python/src/fast.cpp
+@@ -333,6 +333,36 @@ void init_fast(nb::module_& parent_module) {
+             out = mx.fast.scaled_dot_product_attention(q, k, v, scale=scale, mask="causal")
+       )pbdoc");
+ 
++  m.def(
++      "dual_quantized_swiglu",
++      &mx::fast::dual_quantized_swiglu,
++      "x"_a,
++      "w1"_a,
++      "scales1"_a,
++      "w3"_a,
++      "scales3"_a,
++      "group_size1"_a,
++      "bits1"_a,
++      "mode1"_a,
++      "group_size3"_a,
++      "bits3"_a,
++      "mode3"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none());
++
++  m.def(
++      "quantized_matmul_residual",
++      &mx::fast::quantized_matmul_residual,
++      "x"_a,
++      "w"_a,
++      "scales"_a,
++      "residual"_a,
++      "group_size"_a,
++      "bits"_a,
++      "mode"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none());
++
+   m.def(
+       "metal_kernel",
+       [](const std::string& name,

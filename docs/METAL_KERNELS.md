@@ -18,6 +18,26 @@ A whole-block megakernel is worthwhile only when profiling shows command submiss
 kernel launch, and intermediate-memory traffic dominate. Register pressure, reduced
 occupancy, and compilation time are explicit rejection criteria.
 
+## LFM2.5 230M MXFP4 FFN megakernel probe
+
+The workbench contains an opt-in fixed-shape Metal implementation for the
+1024-to-2560-to-1024 LFM FFN. `CODE_EMBEDDING_MEGAKERNEL=full` selects the literal
+single-dispatch `w1 + w3 + SwiGLU + w2 + residual` kernel. It keeps four tokens of the
+2560-wide intermediate in threadgroup memory. This correct path was rejected: at 384
+tokens one FFN took 6.93 ms versus 1.23 ms through native MLX.
+
+`CODE_EMBEDDING_MEGAKERNEL=fused` selects the stronger two-stage experiment. A tiled
+simdgroup-matrix kernel fuses `w1`, `w3`, SiLU, and multiplication, then retains MLX's
+native MXFP4 `w2`. Across all 14 encoder FFNs it remained 2.1-3.1x slower than native
+MLX on the measured 128/384-token, batch 1/4/8 matrix. It is therefore experimental and
+never enabled by default. The receipt under `benchmarks/megakernel/` is authoritative;
+the result must not be described as an optimization.
+
+The failure establishes a real boundary: custom Metal simdgroup matrices do not match
+MLX's native quantized GEMM throughput, while a complete FFN intermediate is too large
+for useful multi-token residency in one threadgroup. Future work should preserve the
+native matrix path and target graph/epilogue fusion rather than replacing its GEMM.
+
 ## Acceptance matrix
 
 Every candidate must be tested on the same inputs against the native MLX implementation:

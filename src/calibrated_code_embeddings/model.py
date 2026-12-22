@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -140,14 +141,99 @@ class Lfm2CodeMLX:
         self.model = build_lfm2_encoder(self.config)
         weights = normalize_lfm2_weights(dict(mx.load(str(model_path / "model.safetensors"))))
         if quantization := self.config.get("quantization"):
+            high_precision = quantization.get("high_precision", {})
+            high_layers = set(high_precision.get("layers", ()))
+
+            def quantize_layer(path, _module):
+                if f"{path}.scales" not in weights:
+                    return False
+                if path in high_layers:
+                    return {
+                        "group_size": high_precision["group_size"],
+                        "bits": high_precision["bits"],
+                        "mode": high_precision["mode"],
+                    }
+                return True
+
             nn.quantize(
                 self.model,
                 group_size=quantization["group_size"],
                 bits=quantization["bits"],
                 mode=quantization["mode"],
-                class_predicate=lambda path, _module: f"{path}.scales" in weights,
+                class_predicate=quantize_layer,
             )
         self.model.load_weights(list(weights.items()), strict=True)
+        qmm_dtype_name = os.environ.get("CODE_EMBEDDING_QMM_DTYPE")
+        if qmm_dtype_name:
+            if not quantization:
+                raise ValueError(
+                    "CODE_EMBEDDING_QMM_DTYPE requires a quantized model artifact"
+                )
+            if qmm_dtype_name not in {"bfloat16", "float16"}:
+                raise ValueError(
+                    "CODE_EMBEDDING_QMM_DTYPE must be bfloat16 or float16"
+                )
+            self.model.set_dtype(getattr(mx, qmm_dtype_name))
+        self.megakernel_layers = 0
+        self.dense_cache_layers = 0
+        self.metal4_int4_layers = 0
+        megakernel_mode = os.environ.get("CODE_EMBEDDING_MEGAKERNEL")
+        dense_cache_mode = os.environ.get("CODE_EMBEDDING_DENSE_CACHE")
+        metal4_int4_mode = os.environ.get("CODE_EMBEDDING_METAL4_INT4")
+        self.metal4_int4_mode = metal4_int4_mode
+        if sum(bool(mode) for mode in (megakernel_mode, dense_cache_mode, metal4_int4_mode)) > 1:
+            raise ValueError(
+                "CODE_EMBEDDING_MEGAKERNEL, CODE_EMBEDDING_DENSE_CACHE, and "
+                "CODE_EMBEDDING_METAL4_INT4 are mutually exclusive"
+            )
+        if metal4_int4_mode:
+            if metal4_int4_mode == "encoder":
+                from .metal4_mpp import install_metal4_int4_encoder
+
+                self.metal4_int4_layers = install_metal4_int4_encoder(
+                    self.model, model_path
+                )
+            elif metal4_int4_mode == "layer":
+                from .metal4_mpp import install_metal4_int4_attention_layers
+
+                self.metal4_int4_layers = install_metal4_int4_attention_layers(
+                    self.model, model_path
+                )
+            elif metal4_int4_mode in {"1", "ffn"}:
+                from .metal4_mpp import install_metal4_int4_ffns
+
+                self.metal4_int4_layers = install_metal4_int4_ffns(
+                    self.model, model_path
+                )
+            else:
+                raise ValueError(
+                    "CODE_EMBEDDING_METAL4_INT4 must be one of encoder, layer, "
+                    "ffn, or 1"
+                )
+        if dense_cache_mode:
+            from .metal_dense_cache import install_calibrated_dense_cache
+
+            self.dense_cache_layers = install_calibrated_dense_cache(
+                self.model, dtype_name=dense_cache_mode
+            )
+        if megakernel_mode == "stacked":
+            from .metal_megakernel import install_lfm2_stacked_mx_ffns
+
+            self.megakernel_layers = install_lfm2_stacked_mx_ffns(self.model)
+        elif megakernel_mode == "native-dual":
+            from .metal_megakernel import install_lfm2_native_dual_mx_ffns
+
+            self.megakernel_layers = install_lfm2_native_dual_mx_ffns(self.model)
+        elif megakernel_mode == "native-residual":
+            from .metal_megakernel import install_lfm2_native_residual_mx_ffns
+
+            self.megakernel_layers = install_lfm2_native_residual_mx_ffns(self.model)
+        elif megakernel_mode in {"1", "fused", "full"}:
+            from .metal_megakernel import install_lfm2_mxfp4_megakernels
+
+            self.megakernel_layers = install_lfm2_mxfp4_megakernels(
+                self.model, full=megakernel_mode == "full"
+            )
         self.tokenizer = AutoTokenizer.from_pretrained(model_path, trust_remote_code=True)
         self.model.eval()
         mx.eval(self.model.parameters())
@@ -177,21 +263,49 @@ class Lfm2CodeMLX:
         while start < len(order):
             length = len(prepared[order[start]])
             batch_size = 1 if length > 2000 else 2 if length > 1000 else 4 if length > 500 else 16
+            if self.metal4_int4_mode == "encoder":
+                batch_size = min(batch_size, 4)
             indices = order[start : start + batch_size]
             start += len(indices)
+            batch_texts = [prepared[index] for index in indices]
             encoded = self.tokenizer(
-                [prepared[index] for index in indices],
+                batch_texts,
                 padding=True,
                 truncation=True,
                 max_length=truncate,
                 return_tensors="np",
             )
+            if (
+                self.metal4_int4_mode == "encoder"
+                and encoded["input_ids"].shape[1] <= 64
+            ):
+                encoded = self.tokenizer(
+                    batch_texts,
+                    padding="max_length",
+                    truncation=True,
+                    max_length=64,
+                    return_tensors="np",
+                )
             input_ids = mx.array(encoded["input_ids"])
             mask = mx.array(encoded["attention_mask"]).astype(mx.bool_)
-            hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)
-            float_mask = mask[..., None].astype(mx.float32)
-            pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(mx.sum(float_mask, axis=1), 1)
-            pooled = pooled / mx.maximum(mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12)
+            native_region = self.model.layers[0]
+            if (
+                self.metal4_int4_mode == "encoder"
+                and input_ids.shape[0] <= 4
+                and input_ids.shape[1] == 64
+                and hasattr(native_region, "encode_pooled")
+            ):
+                embedded = self.model.embed_tokens(input_ids)
+                pooled = native_region.encode_pooled(embedded, mask)
+            else:
+                hidden = self.model(input_ids, attention_mask=mask).astype(mx.float32)
+                float_mask = mask[..., None].astype(mx.float32)
+                pooled = mx.sum(hidden * float_mask, axis=1) / mx.maximum(
+                    mx.sum(float_mask, axis=1), 1
+                )
+                pooled = pooled / mx.maximum(
+                    mx.linalg.norm(pooled, axis=-1, keepdims=True), 1e-12
+                )
             mx.eval(pooled)
             for index, vector in zip(indices, pooled.tolist(), strict=True):
                 vectors[index] = vector

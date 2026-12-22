@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "experiment": "same-process alternating BF16 versus native FP16 compressed QMM with Metal System Trace",
+  "runtime": {
+    "mlx_revision": "7a1d4f5",
+    "repository_revision": "b9078730c827672f70eb167787f0d0cf6248a2f0",
+    "patch_sha256": "dba0b7f253468680a1e856062ef0bbf004b2121daec9608e4534c036a9e09c50",
+    "mlx_core_sha256": "001786a0fc6d060bb1ed92b117f14f2908300a9a6607d49e0c5eeb54dfc23ac4",
+    "libmlx_sha256": "6fb3340e7c0e97443c9c69d2885f3566f09a523ece2be6cd619797503c5c8e53",
+    "mlx_metallib_sha256": "f7d355f07f50e01ef146ab953d31117c8c34b5ba02138f8a29c584021c87fa07",
+    "device": "Apple M4 Max",
+    "architecture": "applegpu_g16s",
+    "memory_gb": 128,
+    "macos": "26.6 (25G70)"
+  },
+  "configuration": {
+    "sequence_length": 384,
+    "batch_size": 16,
+    "rows": 6144,
+    "quantized_dtype": "float16",
+    "shape_policy": "lfm25_350m_fp16",
+    "warmup_evaluations_per_model": 2,
+    "rounds": 3,
+    "evaluations_per_block": 5,
+    "separator_seconds": 0.75,
+    "order": "bf16 then qmm in each round",
+    "trace_template": "Metal System Trace plus GPU instrument"
+  },
+  "wall_clock_blocks": [
+    {"round": 0, "bf16_median_ms": 266.8647499522, "qmm_median_ms": 266.7218330316, "qmm_to_bf16": 0.9994644594},
+    {"round": 1, "bf16_median_ms": 267.8043749183, "qmm_median_ms": 267.0265419874, "qmm_to_bf16": 0.9970955182},
+    {"round": 2, "bf16_median_ms": 267.0703750337, "qmm_median_ms": 266.0377080319, "qmm_to_bf16": 0.9961333525}
+  ],
+  "metal_gpu_service_blocks": [
+    {"round": 0, "bf16_service_ms": 1323.700, "qmm_service_ms": 1321.857, "qmm_to_bf16": 0.9986076906, "bf16_command_buffers": 280, "qmm_command_buffers": 280},
+    {"round": 1, "bf16_service_ms": 1317.850, "qmm_service_ms": 1308.594, "qmm_to_bf16": 0.9929764389, "bf16_command_buffers": 280, "qmm_command_buffers": 278},
+    {"round": 2, "bf16_service_ms": 1318.162, "qmm_service_ms": 1320.815, "qmm_to_bf16": 1.0020126509, "bf16_command_buffers": 280, "qmm_command_buffers": 280}
+  ],
+  "aggregate": {
+    "bf16_mean_of_block_medians_ms": 267.2464999681,
+    "qmm_mean_of_block_medians_ms": 266.5953610170,
+    "qmm_to_bf16_wall_clock": 0.9975635267,
+    "bf16_gpu_service_ms": 3959.712,
+    "qmm_gpu_service_ms": 3951.266,
+    "qmm_to_bf16_gpu_service": 0.9978670166,
+    "max_abs_half2_vs_scalar": 0.0
+  },
+  "profiling_limits": {
+    "metal_gpu_counters": "The device rejected the selected counter profile, so no fabricated occupancy or bandwidth claim is made.",
+    "background_gpu_clients": ["WindowServer", "Discord Helper (Renderer)", "iTerm2", "node"],
+    "interpretation": "Same-process alternation and target-process interval filtering reduce but do not eliminate shared-GPU interference."
+  },
+  "rejected_follow_up": {
+    "change": "encode FP4 signs directly into half2 bit patterns instead of vector select",
+    "result": "bit-exact but about 0.4 percent slower in the same-build paired run",
+    "retained": false
+  },
+  "conclusion": "With core, libmlx, and mlx.metallib rebuilt and copied as one runtime, native FP16 compressed QMM is a 0.24 percent wall-clock and 0.21 percent target GPU-service point-estimate win over BF16 at 384x16. Treat this as a narrow measured win, not a universal claim."
+}

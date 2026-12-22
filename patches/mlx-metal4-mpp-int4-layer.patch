@@ -1,0 +1,3524 @@
+diff --git a/mlx/backend/metal/CMakeLists.txt b/mlx/backend/metal/CMakeLists.txt
+index 5eb8f54..f411d05 100644
+--- a/mlx/backend/metal/CMakeLists.txt
++++ b/mlx/backend/metal/CMakeLists.txt
+@@ -137,6 +137,12 @@ target_sources(
+           ${CMAKE_CURRENT_SOURCE_DIR}/resident.cpp
+           ${CMAKE_CURRENT_SOURCE_DIR}/utils.cpp)
+ 
++if(MLX_METAL_VERSION GREATER_EQUAL 400
++   AND MACOS_SDK_VERSION VERSION_GREATER_EQUAL 26.4)
++  target_sources(mlx PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/metal4_mpp.cpp)
++  target_compile_definitions(mlx PRIVATE MLX_METAL4_MPP_INT4)
++endif()
++
+ if(NOT MLX_METAL_PATH)
+   set(MLX_METAL_PATH ${CMAKE_CURRENT_BINARY_DIR}/kernels/)
+ endif()
+diff --git a/mlx/backend/metal/kernels/CMakeLists.txt b/mlx/backend/metal/kernels/CMakeLists.txt
+index edc169e..55d7a97 100644
+--- a/mlx/backend/metal/kernels/CMakeLists.txt
++++ b/mlx/backend/metal/kernels/CMakeLists.txt
+@@ -46,6 +46,22 @@ function(build_kernel KERNEL)
+       PARENT_SCOPE)
+ endfunction(build_kernel)
+ 
++function(build_kernel_metal4 KERNEL)
++  set(SRCFILE ${CMAKE_CURRENT_SOURCE_DIR}/${KERNEL}.metal)
++  cmake_path(GET KERNEL STEM TARGET)
++  add_custom_command(
++    COMMAND xcrun -sdk macosx metal -x metal -std=metal4.0 -Wall -Wextra
++            -fno-fast-math -mmacosx-version-min=26.4 -c ${SRCFILE}
++            -I${PROJECT_SOURCE_DIR} -o ${TARGET}.air
++    DEPENDS ${SRCFILE}
++    OUTPUT ${TARGET}.air
++    COMMENT "Building Metal 4 ${TARGET}.air"
++    VERBATIM)
++  set(KERNEL_AIR
++      ${TARGET}.air ${KERNEL_AIR}
++      PARENT_SCOPE)
++endfunction(build_kernel_metal4)
++
+ build_kernel(arg_reduce)
+ build_kernel(conv steel/conv/params.h)
+ build_kernel(layer_norm)
+@@ -56,6 +72,10 @@ build_kernel(scaled_dot_product_attention sdpa_vector.h)
+ if(MLX_METAL_VERSION GREATER_EQUAL 320)
+   build_kernel(fence)
+ endif()
++if(MLX_METAL_VERSION GREATER_EQUAL 400
++   AND MACOS_SDK_VERSION VERSION_GREATER_EQUAL 26.4)
++  build_kernel_metal4(metal4_mpp_int4)
++endif()
+ 
+ set(STEEL_HEADERS
+     steel/defines.h
+diff --git a/mlx/backend/metal/kernels/metal4_mpp_int4.metal b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
+new file mode 100644
+index 0000000..dfbc798
+--- /dev/null
++++ b/mlx/backend/metal/kernels/metal4_mpp_int4.metal
+@@ -0,0 +1,1034 @@
++#include <metal_stdlib>
++#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
++
++using namespace metal;
++using namespace mpp::tensor_ops;
++
++kernel void metal4_bfloat_embedding_64(
++    device const int* inputIds [[buffer(0)]],
++    device const bfloat* embeddingWeight [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int source = inputIds[row] * 1024;
++  int target = int(row) * 1024;
++  for (int column = int(tid); column < 1024; column += 256) {
++    output[target + column] = embeddingWeight[source + column];
++  }
++}
++
++// LFM2.5 Encoder 350M feed-forward geometry, selected by a live M4 Max sweep.
++// This kernel is intentionally narrow: BF16 activations, signed symmetric
++// group-128 INT4 weights, FP16 scales, and a fused gate/up SwiGLU result.
++kernel void metal4_mpp_bfloat_int4_group128_swiglu(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> Gate,
++    tensor<device int4b_format, dextents<int32_t, 2>> Up,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* GateScales,
++    device const half* UpScales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 128;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialGate = Gate.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto gate = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), float>();
++  auto up = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), float>();
++  for (int i = 0; i < gate.get_capacity(); ++i) {
++    if (gate.is_valid_element(i)) {
++      gate.set(i, 0.0f);
++      up.set(i, 0.0f);
++    }
++  }
++
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = Gate.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto gateWeight = Gate.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto upWeight = Up.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto gatePartial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(gateWeight), float>();
++    auto upPartial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(upWeight), float>();
++    op.run(a, gateWeight, gatePartial);
++    op.run(a, upWeight, upPartial);
++    for (int i = 0; i < gate.get_capacity(); ++i) {
++      if (gate.is_valid_element(i)) {
++        auto coord = gate.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        int scaleIndex = group * outputWidth + column;
++        gate.set(
++            i,
++            gate.get(i) + gatePartial.get(i) * float(GateScales[scaleIndex]));
++        up.set(
++            i,
++            up.get(i) + upPartial.get(i) * float(UpScales[scaleIndex]));
++      }
++    }
++  }
++
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialGate), bfloat>();
++  for (int i = 0; i < gate.get_capacity(); ++i) {
++    if (gate.is_valid_element(i)) {
++      float gateValue = gate.get(i);
++      result.set(
++          i,
++          bfloat((gateValue / (1.0f + fast::exp(-gateValue))) * up.get(i)));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_group128_matmul(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 128;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialB = B.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto accumulated = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialB), float>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) accumulated.set(i, 0.0f);
++  }
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = B.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto b = B.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto partial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(b), float>();
++    op.run(a, b, partial);
++    for (int i = 0; i < accumulated.get_capacity(); ++i) {
++      if (accumulated.is_valid_element(i)) {
++        auto coord = accumulated.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        accumulated.set(
++            i,
++            accumulated.get(i) +
++                partial.get(i) * float(Scales[group * outputWidth + column]));
++      }
++    }
++  }
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialB), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      result.set(i, bfloat(accumulated.get(i)));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_group256_matmul(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 256;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialB = B.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto accumulated = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialB), float>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) accumulated.set(i, 0.0f);
++  }
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = B.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto b = B.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto partial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(b), float>();
++    op.run(a, b, partial);
++    for (int i = 0; i < accumulated.get_capacity(); ++i) {
++      if (accumulated.is_valid_element(i)) {
++        auto coord = accumulated.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        accumulated.set(
++            i,
++            accumulated.get(i) +
++                partial.get(i) * float(Scales[group * outputWidth + column]));
++      }
++    }
++  }
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialB), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      result.set(i, bfloat(accumulated.get(i)));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++// Per-output-channel INT4 avoids eight separate group-128 tensor operations.
++// It is a deliberately distinct quality/performance point: calibration must
++// decide whether the coarser scale is acceptable for operator projections.
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++// The combined gate/up weights are interleaved by output channel. Keep the
++// N=32 MPP result in threadgroup memory, apply SwiGLU to its 16 adjacent pairs,
++// and write the final 4,608-wide activation directly. This preserves the BF16
++// rounding boundary of the split matmul + SwiGLU path without a 9,216-wide
++// device-memory round trip or a second dispatch.
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32_swiglu(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> Interleaved,
++    device const half* Scales,
++    device bfloat* Output) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr int outputTileN = tileN / 2;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++
++  threadgroup bfloat gateUp[tileM * tileN];
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      gateUp[int(coord[1]) * tileN + int(coord[0])] =
++          bfloat(accumulated.get(i) * float(Scales[column]));
++    }
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++
++  int outputBase = int(tgid.y) * tileM * 4608 + int(tgid.x) * outputTileN;
++  for (int index = int(tid); index < tileM * outputTileN;
++       index += 128) {
++    int row = index / outputTileN;
++    int column = index % outputTileN;
++    float gate = float(gateUp[row * tileN + column * 2]);
++    float up = float(gateUp[row * tileN + column * 2 + 1]);
++    Output[outputBase + row * 4608 + column] =
++        bfloat((gate / (1.0f + fast::exp(-gate))) * up);
++  }
++
++  // Keep the tensor binding in the ABI shared with the split kernel.
++  (void)Interleaved.get_extent(0);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n64_swiglu(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> Interleaved,
++    device const half* Scales,
++    device bfloat* Output) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int outputTileN = tileN / 2;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++
++  threadgroup bfloat gateUp[tileM * tileN];
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      gateUp[int(coord[1]) * tileN + int(coord[0])] =
++          bfloat(accumulated.get(i) * float(Scales[column]));
++    }
++  }
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++
++  int outputBase = int(tgid.y) * tileM * 4608 + int(tgid.x) * outputTileN;
++  for (int index = int(tid); index < tileM * outputTileN; index += 128) {
++    int row = index / outputTileN;
++    int column = index % outputTileN;
++    float gate = float(gateUp[row * tileN + column * 2]);
++    float up = float(gateUp[row * tileN + column * 2 + 1]);
++    Output[outputBase + row * 4608 + column] =
++        bfloat((gate / (1.0f + fast::exp(-gate))) * up);
++  }
++  (void)Interleaved.get_extent(0);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg2(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<2>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_matmul_n128(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 128;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  op.run(a, b, accumulated);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(i, bfloat(accumulated.get(i) * float(Scales[column])));
++    }
++  }
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_int4_perchannel_down_residual(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* Scales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto accumulated =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), float>();
++  auto residualValues =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, accumulated);
++  residualValues.load(residual);
++  for (int i = 0; i < accumulated.get_capacity(); ++i) {
++    if (accumulated.is_valid_element(i)) {
++      auto coord = accumulated.get_multidimensional_index(i);
++      int column = int(tgid.x) * tileN + int(coord[0]);
++      result.set(
++          i,
++          bfloat(
++              accumulated.get(i) * float(Scales[column]) +
++              float(residualValues.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_bfloat_interleaved_swiglu_4608(
++    device const bfloat* gate_up [[buffer(0)]],
++    device bfloat* output [[buffer(1)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int inputBase = int(row) * 9216;
++  int outputBase = int(row) * 4608;
++  for (int column = int(tid); column < 4608; column += 256) {
++    float gate = float(gate_up[inputBase + column * 2]);
++    float up = float(gate_up[inputBase + column * 2 + 1]);
++    output[outputBase + column] =
++        bfloat((gate / (1.0f + fast::exp(-gate))) * up);
++  }
++}
++
++kernel void metal4_mpp_bfloat_down_residual(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_n8_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 8;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residualValues =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residualValues.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_n8_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 8;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residualValues =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residualValues.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_down_residual_n32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto down = Down.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  auto residual_values =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(down), bfloat>();
++  op.run(a, down, result);
++  residual_values.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      result.set(i, bfloat(float(result.get(i)) + float(residual_values.get(i))));
++    }
++  }
++  result.store(output);
++}
++
++kernel void metal4_mpp_bfloat_int4_group128_down_residual(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device int4b_format, dextents<int32_t, 2>> Down,
++    tensor<device bfloat, dextents<int32_t, 2>> Residual,
++    tensor<device bfloat, dextents<int32_t, 2>> C,
++    device const half* DownScales) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr int groupSize = 128;
++  constexpr auto descriptor = matmul2d_descriptor(tileM, tileN, groupSize);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto initialA = A.slice<groupSize, tileM>(0, tgid.y * tileM);
++  auto initialDown = Down.slice<tileN, groupSize>(tgid.x * tileN, 0);
++  auto result = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), float>();
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) result.set(i, 0.0f);
++  }
++
++  int groupCount = A.get_extent(0) / groupSize;
++  int outputWidth = Down.get_extent(0);
++  for (int group = 0; group < groupCount; ++group) {
++    int k = group * groupSize;
++    auto a = A.slice<groupSize, tileM>(k, tgid.y * tileM);
++    auto down = Down.slice<tileN, groupSize>(tgid.x * tileN, k);
++    auto partial = op.get_destination_cooperative_tensor<
++        decltype(a), decltype(down), float>();
++    op.run(a, down, partial);
++    for (int i = 0; i < result.get_capacity(); ++i) {
++      if (result.is_valid_element(i)) {
++        auto coord = result.get_multidimensional_index(i);
++        int column = int(tgid.x) * tileN + int(coord[0]);
++        int scaleIndex = group * outputWidth + column;
++        result.set(
++            i,
++            result.get(i) + partial.get(i) * float(DownScales[scaleIndex]));
++      }
++    }
++  }
++
++  auto residual =
++      Residual.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto output = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto residualValues = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), bfloat>();
++  auto stored = op.get_destination_cooperative_tensor<
++      decltype(initialA), decltype(initialDown), bfloat>();
++  residualValues.load(residual);
++  for (int i = 0; i < result.get_capacity(); ++i) {
++    if (result.is_valid_element(i)) {
++      stored.set(
++          i,
++          bfloat(result.get(i) + float(residualValues.get(i))));
++    }
++  }
++  stored.store(output);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x16(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 16;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x64(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 64;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x32_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x32_sg8(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 32;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<8>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_mpp_bfloat_matmul_64x128_sg4(
++    uint2 tgid [[threadgroup_position_in_grid]],
++    tensor<device bfloat, dextents<int32_t, 2>> A,
++    tensor<device bfloat, dextents<int32_t, 2>> B,
++    tensor<device bfloat, dextents<int32_t, 2>> C) {
++  constexpr int tileM = 64;
++  constexpr int tileN = 128;
++  constexpr auto descriptor =
++      matmul2d_descriptor(tileM, tileN, dynamic_length_v<int>);
++  matmul2d<descriptor, execution_simdgroups<4>> op;
++  auto a = A.slice<dynamic_extent, tileM>(0, tgid.y * tileM);
++  auto b = B.slice<tileN, dynamic_extent>(tgid.x * tileN, 0);
++  auto c = C.slice<tileN, tileM>(tgid.x * tileN, tgid.y * tileM);
++  auto result =
++      op.get_destination_cooperative_tensor<decltype(a), decltype(b), bfloat>();
++  op.run(a, b, result);
++  result.store(c);
++}
++
++kernel void metal4_bfloat_rmsnorm_1024(
++    device const bfloat* input [[buffer(0)]],
++    device const bfloat* weight [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  threadgroup float partial[256];
++  int base = int(row) * 1024;
++  float sum = 0.0f;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float value = float(input[base + column]);
++    sum += value * value;
++  }
++  partial[tid] = sum;
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  for (uint stride = 128; stride > 0; stride >>= 1) {
++    if (tid < stride) partial[tid] += partial[tid + stride];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  float inverse = rsqrt(partial[0] / 1024.0f + 1.0e-5f);
++  for (int column = int(tid); column < 1024; column += 256) {
++    output[base + column] =
++        bfloat(float(input[base + column]) * inverse * float(weight[column]));
++  }
++}
++
++kernel void metal4_bfloat_masked_mean_l2_64(
++    device const bfloat* hidden [[buffer(0)]],
++    device const uchar* token_mask [[buffer(1)]],
++    device float* output [[buffer(2)]],
++    uint batch [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  threadgroup float partial[256];
++  int sequenceBase = int(batch) * 64;
++  int outputBase = int(batch) * 1024;
++  int tokenCount = 0;
++  for (int token = 0; token < 64; ++token) {
++    tokenCount += token_mask[sequenceBase + token] ? 1 : 0;
++  }
++  tokenCount = max(tokenCount, 1);
++  float sumSquares = 0.0f;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float sum = 0.0f;
++    for (int token = 0; token < 64; ++token) {
++      if (token_mask[sequenceBase + token]) {
++        sum += float(hidden[(sequenceBase + token) * 1024 + column]);
++      }
++    }
++    float mean = sum / float(tokenCount);
++    output[outputBase + column] = mean;
++    sumSquares += mean * mean;
++  }
++  partial[tid] = sumSquares;
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  for (uint stride = 128; stride > 0; stride >>= 1) {
++    if (tid < stride) partial[tid] += partial[tid + stride];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  float inverse = rsqrt(max(partial[0], 1.0e-24f));
++  for (int column = int(tid); column < 1024; column += 256) {
++    output[outputBase + column] *= inverse;
++  }
++}
++
++kernel void metal4_bfloat_qk_norm_rope_64(
++    device bfloat* qkv [[buffer(0)]],
++    device const bfloat* q_weight [[buffer(1)]],
++    device const bfloat* k_weight [[buffer(2)]],
++    uint2 group [[threadgroup_position_in_grid]],
++    uint lane [[thread_index_in_simdgroup]]) {
++  int row = int(group.x);
++  int head = int(group.y);
++  bool query = head < 16;
++  int localHead = query ? head : head - 16;
++  int offset = row * 2048 + (query ? 0 : 1024) + localHead * 64;
++  float first = float(qkv[offset + int(lane)]);
++  float second = float(qkv[offset + int(lane) + 32]);
++  float sum = simd_sum(first * first + second * second);
++  float inverse = rsqrt(sum / 64.0f + 1.0e-5f);
++  device const bfloat* normWeight = query ? q_weight : k_weight;
++  first *= inverse * float(normWeight[lane]);
++  second *= inverse * float(normWeight[lane + 32]);
++  float frequency = powr(1000000.0f, -float(lane) / 32.0f);
++  float angle = float(row % 64) * frequency;
++  float cosine = cos(angle);
++  float sine = sin(angle);
++  qkv[offset + int(lane)] = bfloat(first * cosine - second * sine);
++  qkv[offset + int(lane) + 32] = bfloat(first * sine + second * cosine);
++}
++
++kernel void metal4_bfloat_gqa_64(
++    device const bfloat* qkv [[buffer(0)]],
++    device const uchar* key_mask [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint2 group [[threadgroup_position_in_grid]],
++    uint lane [[thread_index_in_simdgroup]]) {
++  int queryRow = int(group.x);
++  int sequenceBase = (queryRow / 64) * 64;
++  int queryHead = int(group.y);
++  int kvHead = queryHead / 2;
++  int queryOffset = queryRow * 2048 + queryHead * 64;
++  float queryFirst = float(qkv[queryOffset + int(lane)]);
++  float querySecond = float(qkv[queryOffset + int(lane) + 32]);
++  float maximum = -INFINITY;
++  float denominator = 0.0f;
++  float first = 0.0f;
++  float second = 0.0f;
++  for (int localKey = 0; localKey < 64; ++localKey) {
++    int keyRow = sequenceBase + localKey;
++    int keyOffset = keyRow * 2048 + 1024 + kvHead * 64;
++    float dot = simd_sum(
++        queryFirst * float(qkv[keyOffset + int(lane)]) +
++        querySecond * float(qkv[keyOffset + int(lane) + 32]));
++    float score = key_mask[keyRow] ? dot * 0.125f : -INFINITY;
++    float nextMaximum = max(maximum, score);
++    float priorScale = exp(maximum - nextMaximum);
++    float scoreScale = exp(score - nextMaximum);
++    int valueOffset = keyRow * 2048 + 1536 + kvHead * 64;
++    first = first * priorScale +
++        scoreScale * float(qkv[valueOffset + int(lane)]);
++    second = second * priorScale +
++        scoreScale * float(qkv[valueOffset + int(lane) + 32]);
++    denominator = denominator * priorScale + scoreScale;
++    maximum = nextMaximum;
++  }
++  int outputOffset = queryRow * 1024 + queryHead * 64;
++  output[outputOffset + int(lane)] = bfloat(first / denominator);
++  output[outputOffset + int(lane) + 32] = bfloat(second / denominator);
++}
++
++kernel void metal4_bfloat_residual_rmsnorm_1024(
++    device const bfloat* residual [[buffer(0)]],
++    device const bfloat* update [[buffer(1)]],
++    device const bfloat* weight [[buffer(2)]],
++    device bfloat* combined [[buffer(3)]],
++    device bfloat* normalized [[buffer(4)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  threadgroup float partial[256];
++  int base = int(row) * 1024;
++  float sum = 0.0f;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float value = float(residual[base + column]) + float(update[base + column]);
++    combined[base + column] = bfloat(value);
++    sum += value * value;
++  }
++  partial[tid] = sum;
++  threadgroup_barrier(mem_flags::mem_threadgroup);
++  for (uint stride = 128; stride > 0; stride >>= 1) {
++    if (tid < stride) partial[tid] += partial[tid + stride];
++    threadgroup_barrier(mem_flags::mem_threadgroup);
++  }
++  float inverse = rsqrt(partial[0] / 1024.0f + 1.0e-5f);
++  for (int column = int(tid); column < 1024; column += 256) {
++    normalized[base + column] =
++        bfloat(float(combined[base + column]) * inverse * float(weight[column]));
++  }
++}
++
++// Prepare the bidirectional LFM2 short-convolution operands in place. The
++// 3072-wide projection is [gate, multiplier, projected]. After this kernel,
++// the first 2048 columns are [multiplier, masked gate * projected].
++kernel void metal4_bfloat_conv_prepare_64(
++    device bfloat* projection [[buffer(0)]],
++    device const uchar* token_mask [[buffer(1)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int base = int(row) * 3072;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float gate = float(projection[base + column]);
++    float multiplier = float(projection[base + 1024 + column]);
++    float projected = float(projection[base + 2048 + column]);
++    projection[base + column] = bfloat(multiplier);
++    projection[base + 1024 + column] =
++        token_mask[row] ? bfloat(gate * projected) : bfloat(0.0f);
++  }
++}
++
++// LFM2.5 uses a width-three depthwise convolution with centered padding. Keep
++// each 64-token sequence independent when a future batch is flattened into M.
++kernel void metal4_bfloat_depthwise_conv3_64(
++    device const bfloat* operands [[buffer(0)]],
++    device const bfloat* weights [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int sequenceBase = (int(row) / 64) * 64;
++  int localRow = int(row) % 64;
++  int outputBase = int(row) * 1024;
++  int multiplierBase = int(row) * 3072;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float convolved = 0.0f;
++    for (int tap = 0; tap < 3; ++tap) {
++      int sourceRow = localRow + tap - 1;
++      if (sourceRow >= 0 && sourceRow < 64) {
++        int sourceBase = (sequenceBase + sourceRow) * 3072 + 1024;
++        convolved += float(operands[sourceBase + column]) *
++            float(weights[column * 3 + tap]);
++      }
++    }
++    output[outputBase + column] =
++        bfloat(float(operands[multiplierBase + column]) * convolved);
++  }
++}
++
++// Fuse operand preparation into the depthwise convolution. Casting the gated
++// source to bfloat before accumulation preserves the retired two-dispatch
++// path's intermediate rounding without writing the 3072-wide projection.
++kernel void metal4_bfloat_fused_depthwise_conv3_64(
++    device const bfloat* projection [[buffer(0)]],
++    device const bfloat* weights [[buffer(1)]],
++    device bfloat* output [[buffer(2)]],
++    device const uchar* token_mask [[buffer(3)]],
++    uint row [[threadgroup_position_in_grid]],
++    uint tid [[thread_index_in_threadgroup]]) {
++  int sequenceBase = (int(row) / 64) * 64;
++  int localRow = int(row) % 64;
++  int outputBase = int(row) * 1024;
++  int currentBase = int(row) * 3072;
++  for (int column = int(tid); column < 1024; column += 256) {
++    float convolved = 0.0f;
++    for (int tap = 0; tap < 3; ++tap) {
++      int sourceRow = localRow + tap - 1;
++      if (sourceRow >= 0 && sourceRow < 64) {
++        int absoluteRow = sequenceBase + sourceRow;
++        int sourceBase = absoluteRow * 3072;
++        float gate = float(projection[sourceBase + column]);
++        float projected = float(projection[sourceBase + 2048 + column]);
++        bfloat gated = token_mask[absoluteRow]
++            ? bfloat(gate * projected)
++            : bfloat(0.0f);
++        convolved += float(gated) * float(weights[column * 3 + tap]);
++      }
++    }
++    output[outputBase + column] =
++        bfloat(float(projection[currentBase + 1024 + column]) * convolved);
++  }
++}
++
++kernel void metal4_bfloat_copy_65536(
++    device const bfloat* input [[buffer(0)]],
++    device bfloat* output [[buffer(1)]],
++    uint index [[thread_position_in_grid]]) {
++  if (index < 65536) output[index] = input[index];
++}
+diff --git a/mlx/backend/metal/metal4_mpp.cpp b/mlx/backend/metal/metal4_mpp.cpp
+new file mode 100644
+index 0000000..364c5a6
+--- /dev/null
++++ b/mlx/backend/metal/metal4_mpp.cpp
+@@ -0,0 +1,1761 @@
++// Copyright © 2026 Apple Inc.
++
++#include <array>
++#include <atomic>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <stdexcept>
++#include <unordered_map>
++#include <vector>
++
++#include "mlx/backend/metal/allocator.h"
++#include "mlx/backend/metal/device.h"
++#include "mlx/fast_primitives.h"
++
++namespace mlx::core {
++namespace {
++
++constexpr auto kInt4TensorType = static_cast<MTL::TensorDataType>(143);
++
++struct Metal4Context {
++  explicit Metal4Context(MTL::Device* device)
++      : queue(NS::TransferPtr(device->newMTL4CommandQueue())),
++        event(NS::TransferPtr(device->newSharedEvent())) {
++    if (!queue || !event) {
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create Metal 4 bridge state");
++    }
++  }
++
++  uint64_t next_event_value() {
++    return event_value.fetch_add(2, std::memory_order_relaxed);
++  }
++
++  NS::SharedPtr<MTL4::CommandQueue> queue;
++  NS::SharedPtr<MTL::SharedEvent> event;
++  std::atomic<uint64_t> event_value{1};
++};
++
++Metal4Context& metal4_context(MTL::Device* device) {
++  static Metal4Context context(device);
++  return context;
++}
++
++NS::SharedPtr<MTL::Tensor> make_buffer_tensor(
++    MTL::Buffer* buffer,
++    size_t offset,
++    MTL::TensorDataType data_type,
++    int width,
++    int height) {
++  std::array<NS::Integer, 2> dimensions{width, height};
++  std::array<NS::Integer, 2> strides{1, width};
++  auto dimension_extents = NS::TransferPtr(
++      MTL::TensorExtents::alloc()->init(dimensions.size(), dimensions.data()));
++  auto stride_extents = NS::TransferPtr(
++      MTL::TensorExtents::alloc()->init(strides.size(), strides.data()));
++  auto descriptor = NS::TransferPtr(MTL::TensorDescriptor::alloc()->init());
++  descriptor->setDataType(data_type);
++  descriptor->setDimensions(dimension_extents.get());
++  descriptor->setStrides(stride_extents.get());
++  descriptor->setUsage(MTL::TensorUsageCompute);
++  NS::Error* error = nullptr;
++  auto tensor = NS::TransferPtr(buffer->newTensor(descriptor.get(), offset, &error));
++  if (!tensor) {
++    std::string detail = error
++        ? error->localizedDescription()->utf8String()
++        : "unknown Metal error";
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] failed to wrap an MLX buffer as MTLTensor: " +
++        detail);
++  }
++  return tensor;
++}
++
++struct Metal4Binding {
++  NS::SharedPtr<MTL::Tensor> activation;
++  NS::SharedPtr<MTL::Tensor> gate;
++  NS::SharedPtr<MTL::Tensor> up;
++  NS::SharedPtr<MTL::Tensor> output;
++  NS::SharedPtr<MTL4::ArgumentTable> arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++};
++
++using BindingKey = std::array<uintptr_t, 12>;
++
++struct BindingKeyHash {
++  size_t operator()(const BindingKey& key) const {
++    size_t hash = 0xcbf29ce484222325ULL;
++    for (auto value : key) {
++      hash ^= value;
++      hash *= 0x100000001b3ULL;
++    }
++    return hash;
++  }
++};
++
++std::shared_ptr<Metal4Binding> cached_binding(
++    const BindingKey& key,
++    const std::function<std::shared_ptr<Metal4Binding>()>& make_binding) {
++  static std::mutex mutex;
++  static std::unordered_map<
++      BindingKey,
++      std::shared_ptr<Metal4Binding>,
++      BindingKeyHash>
++      cache;
++  std::lock_guard lock(mutex);
++  if (auto it = cache.find(key); it != cache.end()) {
++    return it->second;
++  }
++  // Retaining a tensor retains its backing allocation. Bound the cache so
++  // changing batch shapes or allocator behavior cannot grow memory forever.
++  if (cache.size() >= 16) {
++    cache.clear();
++  }
++  auto binding = make_binding();
++  cache.emplace(key, binding);
++  return binding;
++}
++
++struct Metal4Submission {
++  std::shared_ptr<Metal4Binding> binding;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++  NS::SharedPtr<MTL::SharedEvent> event;
++};
++
++struct Metal4FullBinding {
++  MTL::Buffer* gate_buffer{nullptr};
++  int64_t gate_offset{0};
++  MTL::Buffer* up_buffer{nullptr};
++  int64_t up_offset{0};
++  MTL::Buffer* down_buffer{nullptr};
++  int64_t down_offset{0};
++  NS::SharedPtr<MTL::Tensor> gate_tensor;
++  NS::SharedPtr<MTL::Tensor> up_tensor;
++  NS::SharedPtr<MTL::Tensor> down_tensor;
++  std::vector<array> temporaries;
++  NS::SharedPtr<MTL::Tensor> intermediate_tensor;
++  int workspace_rows{0};
++  std::vector<NS::SharedPtr<MTL::Tensor>> tensors;
++  NS::SharedPtr<MTL4::ArgumentTable> gate_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> down_arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++};
++
++class Metal4FullBindingPool {
++ public:
++  std::shared_ptr<Metal4FullBinding> acquire(MTL::Device* device) {
++    {
++      std::lock_guard lock(mutex_);
++      if (!available_.empty()) {
++        auto binding = std::move(available_.back());
++        available_.pop_back();
++        return binding;
++      }
++    }
++    auto binding = std::make_shared<Metal4FullBinding>();
++    auto make_arguments = [&](int count) {
++      auto descriptor =
++          NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++      descriptor->setMaxBufferBindCount(count);
++      NS::Error* error = nullptr;
++      auto arguments =
++          NS::TransferPtr(device->newArgumentTable(descriptor.get(), &error));
++      if (!arguments) {
++        std::string detail = error
++            ? error->localizedDescription()->utf8String()
++            : "unknown Metal error";
++        throw std::runtime_error(
++            "[metal4_int4_ffn] failed to create argument table: " + detail);
++      }
++      return arguments;
++    };
++    binding->gate_arguments = make_arguments(6);
++    binding->down_arguments = make_arguments(4);
++    auto residency_descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    residency_descriptor->setInitialCapacity(9);
++    NS::Error* error = nullptr;
++    binding->residency = NS::TransferPtr(
++        device->newResidencySet(residency_descriptor.get(), &error));
++    if (!binding->residency) {
++      throw std::runtime_error(
++          "[metal4_int4_ffn] failed to create residency set");
++    }
++    binding->allocator = NS::TransferPtr(device->newCommandAllocator());
++    return binding;
++  }
++
++  void release(std::shared_ptr<Metal4FullBinding> binding) {
++    binding->tensors.clear();
++    binding->residency->removeAllAllocations();
++    binding->allocator->reset();
++    std::lock_guard lock(mutex_);
++    if (available_.size() < 16) {
++      available_.push_back(std::move(binding));
++    }
++  }
++
++ private:
++  std::mutex mutex_;
++  std::vector<std::shared_ptr<Metal4FullBinding>> available_;
++};
++
++Metal4FullBindingPool& full_binding_pool() {
++  static Metal4FullBindingPool pool;
++  return pool;
++}
++
++struct Metal4LayerBinding {
++  int workspace_rows{0};
++  std::vector<array> workspaces;
++  std::vector<NS::SharedPtr<MTL::Tensor>> workspace_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> dynamic_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> weight_tensors;
++  std::array<MTL::Buffer*, 5> weight_buffers{};
++  std::array<int64_t, 5> weight_offsets{};
++  NS::SharedPtr<MTL4::ArgumentTable> norm_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> qkv_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> qk_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> attention_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> out_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> residual_norm_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> gate_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> down_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> debug_copy_arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++};
++
++class Metal4LayerBindingPool {
++ public:
++  std::shared_ptr<Metal4LayerBinding> acquire(MTL::Device* device) {
++    {
++      std::lock_guard lock(mutex_);
++      if (!available_.empty()) {
++        auto binding = std::move(available_.back());
++        available_.pop_back();
++        return binding;
++      }
++    }
++    auto binding = std::make_shared<Metal4LayerBinding>();
++    auto table = [&](int count) {
++      auto descriptor =
++          NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++      descriptor->setMaxBufferBindCount(count);
++      NS::Error* error = nullptr;
++      auto result =
++          NS::TransferPtr(device->newArgumentTable(descriptor.get(), &error));
++      if (!result) {
++        std::string detail = error
++            ? error->localizedDescription()->utf8String()
++            : "unknown Metal error";
++        throw std::runtime_error(
++            "[metal4_int4_attention_layer] argument table: " + detail);
++      }
++      return result;
++    };
++    binding->norm_arguments = table(3);
++    binding->qkv_arguments = table(3);
++    binding->qk_arguments = table(3);
++    binding->attention_arguments = table(3);
++    binding->out_arguments = table(3);
++    binding->residual_norm_arguments = table(5);
++    binding->gate_arguments = table(6);
++    binding->down_arguments = table(4);
++    binding->debug_copy_arguments = table(2);
++    auto descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    descriptor->setInitialCapacity(24);
++    NS::Error* error = nullptr;
++    binding->residency = NS::TransferPtr(
++        device->newResidencySet(descriptor.get(), &error));
++    if (!binding->residency) {
++      throw std::runtime_error(
++          "[metal4_int4_attention_layer] residency set creation failed");
++    }
++    binding->allocator = NS::TransferPtr(device->newCommandAllocator());
++    return binding;
++  }
++
++  void release(std::shared_ptr<Metal4LayerBinding> binding) {
++    binding->dynamic_tensors.clear();
++    binding->residency->removeAllAllocations();
++    binding->allocator->reset();
++    std::lock_guard lock(mutex_);
++    if (available_.size() < 8) available_.push_back(std::move(binding));
++  }
++
++ private:
++  std::mutex mutex_;
++  std::vector<std::shared_ptr<Metal4LayerBinding>> available_;
++};
++
++Metal4LayerBindingPool& layer_binding_pool() {
++  static Metal4LayerBindingPool pool;
++  return pool;
++}
++
++struct Metal4Region3Binding {
++  int workspace_rows{0};
++  std::vector<array> workspaces;
++  // norm, wide-attention, wide-conv, local, update, combined, ffn-norm,
++  // combined gate/up, legacy ffn-hidden, hidden-a, hidden-b, ffn-result.
++  // The two wide tensors and the two gate tensors each share one buffer.
++  std::vector<NS::SharedPtr<MTL::Tensor>> workspace_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> dynamic_tensors;
++  std::vector<NS::SharedPtr<MTL::Tensor>> weight_tensors;
++  std::array<MTL::Buffer*, 80> weight_buffers{};
++  std::array<int64_t, 80> weight_offsets{};
++  std::array<std::array<NS::SharedPtr<MTL4::ArgumentTable>, 9>, 16> arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> embedding_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> final_norm_arguments;
++  NS::SharedPtr<MTL4::ArgumentTable> pooled_arguments;
++  NS::SharedPtr<MTL::ResidencySet> residency;
++  NS::SharedPtr<MTL4::CommandAllocator> allocator;
++};
++
++class Metal4Region3BindingPool {
++ public:
++  std::shared_ptr<Metal4Region3Binding> acquire(MTL::Device* device) {
++    {
++      std::lock_guard lock(mutex_);
++      if (!available_.empty()) {
++        auto binding = std::move(available_.back());
++        available_.pop_back();
++        return binding;
++      }
++    }
++    auto binding = std::make_shared<Metal4Region3Binding>();
++    auto table = [&](int count) {
++      auto descriptor =
++          NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++      descriptor->setMaxBufferBindCount(count);
++      NS::Error* error = nullptr;
++      auto result =
++          NS::TransferPtr(device->newArgumentTable(descriptor.get(), &error));
++      if (!result) {
++        std::string detail = error
++            ? error->localizedDescription()->utf8String()
++            : "unknown Metal error";
++        throw std::runtime_error(
++            "[metal4_int4_region3] argument table: " + detail);
++      }
++      return result;
++    };
++    constexpr std::array<int, 9> counts{3, 4, 3, 4, 4, 5, 6, 2, 5};
++    for (auto& layer : binding->arguments) {
++      for (int stage = 0; stage < 9; ++stage) {
++        layer[stage] = table(counts[stage]);
++      }
++    }
++    binding->embedding_arguments = table(3);
++    binding->final_norm_arguments = table(3);
++    binding->pooled_arguments = table(3);
++    auto descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    descriptor->setInitialCapacity(256);
++    NS::Error* error = nullptr;
++    binding->residency = NS::TransferPtr(
++        device->newResidencySet(descriptor.get(), &error));
++    if (!binding->residency) {
++      throw std::runtime_error(
++          "[metal4_int4_region3] residency set creation failed");
++    }
++    binding->allocator = NS::TransferPtr(device->newCommandAllocator());
++    return binding;
++  }
++
++  void release(std::shared_ptr<Metal4Region3Binding> binding) {
++    binding->dynamic_tensors.clear();
++    binding->residency->removeAllAllocations();
++    binding->allocator->reset();
++    std::lock_guard lock(mutex_);
++    if (available_.size() < 4) available_.push_back(std::move(binding));
++  }
++
++ private:
++  std::mutex mutex_;
++  std::vector<std::shared_ptr<Metal4Region3Binding>> available_;
++};
++
++Metal4Region3BindingPool& region3_binding_pool() {
++  static Metal4Region3BindingPool pool;
++  return pool;
++}
++
++} // namespace
++
++void fast::Metal4Int4SwiGLU::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] all payloads must be row contiguous");
++    }
++  }
++  output.set_data(allocator::malloc(output.nbytes()));
++
++  const auto& x = inputs[0];
++  const auto& packed_gate = inputs[1];
++  const auto& gate_scales = inputs[2];
++  const auto& packed_up = inputs[3];
++  const auto& up_scales = inputs[4];
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = output.shape(-1);
++
++  auto x_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(x.buffer().ptr()));
++  auto gate_buffer = static_cast<MTL::Buffer*>(
++      const_cast<void*>(packed_gate.buffer().ptr()));
++  auto gate_scale_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(gate_scales.buffer().ptr()));
++  auto up_buffer = static_cast<MTL::Buffer*>(
++      const_cast<void*>(packed_up.buffer().ptr()));
++  auto up_scale_buffer =
++      static_cast<MTL::Buffer*>(const_cast<void*>(up_scales.buffer().ptr()));
++  auto output_buffer = static_cast<MTL::Buffer*>(output.buffer().ptr());
++
++  if ((packed_gate.offset() & 127) || (packed_up.offset() & 127)) {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] packed INT4 offsets must be 128-byte aligned");
++  }
++
++  BindingKey binding_key{
++      reinterpret_cast<uintptr_t>(x_buffer),
++      static_cast<uintptr_t>(x.offset()),
++      reinterpret_cast<uintptr_t>(gate_buffer),
++      static_cast<uintptr_t>(packed_gate.offset()),
++      reinterpret_cast<uintptr_t>(gate_scale_buffer),
++      static_cast<uintptr_t>(gate_scales.offset()),
++      reinterpret_cast<uintptr_t>(up_buffer),
++      static_cast<uintptr_t>(packed_up.offset()),
++      reinterpret_cast<uintptr_t>(up_scale_buffer),
++      static_cast<uintptr_t>(up_scales.offset()),
++      reinterpret_cast<uintptr_t>(output_buffer),
++      static_cast<uintptr_t>(output.offset())};
++  auto binding = cached_binding(binding_key, [&] {
++    auto result = std::make_shared<Metal4Binding>();
++    result->activation = make_buffer_tensor(
++        x_buffer, x.offset(), MTL::TensorDataTypeBFloat16, K, M);
++    result->gate = make_buffer_tensor(
++        gate_buffer, packed_gate.offset(), kInt4TensorType, N, K);
++    result->up = make_buffer_tensor(
++        up_buffer, packed_up.offset(), kInt4TensorType, N, K);
++    result->output = make_buffer_tensor(
++        output_buffer, output.offset(), MTL::TensorDataTypeBFloat16, N, M);
++
++    auto argument_descriptor =
++        NS::TransferPtr(MTL4::ArgumentTableDescriptor::alloc()->init());
++    argument_descriptor->setMaxBufferBindCount(6);
++    NS::Error* error = nullptr;
++    result->arguments = NS::TransferPtr(
++        mtl_device->newArgumentTable(argument_descriptor.get(), &error));
++    if (!result->arguments) {
++      std::string detail = error
++          ? error->localizedDescription()->utf8String()
++          : "unknown Metal error";
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create argument table: " + detail);
++    }
++    result->arguments->setResource(result->activation->gpuResourceID(), 0);
++    result->arguments->setResource(result->gate->gpuResourceID(), 1);
++    result->arguments->setResource(result->up->gpuResourceID(), 2);
++    result->arguments->setResource(result->output->gpuResourceID(), 3);
++    result->arguments->setAddress(
++        gate_scale_buffer->gpuAddress() + gate_scales.offset(), 4);
++    result->arguments->setAddress(
++        up_scale_buffer->gpuAddress() + up_scales.offset(), 5);
++
++    auto residency_descriptor =
++        NS::TransferPtr(MTL::ResidencySetDescriptor::alloc()->init());
++    residency_descriptor->setInitialCapacity(6);
++    result->residency = NS::TransferPtr(
++        mtl_device->newResidencySet(residency_descriptor.get(), &error));
++    if (!result->residency) {
++      std::string detail = error
++          ? error->localizedDescription()->utf8String()
++          : "unknown Metal error";
++      throw std::runtime_error(
++          "[metal4_int4_swiglu] failed to create residency set: " + detail);
++    }
++    std::array<const MTL::Allocation*, 6> allocations{
++        x_buffer,
++        gate_buffer,
++        gate_scale_buffer,
++        up_buffer,
++        up_scale_buffer,
++        output_buffer};
++    result->residency->addAllocations(
++        allocations.data(), allocations.size());
++    result->residency->commit();
++    return result;
++  });
++
++  auto submission = std::make_shared<Metal4Submission>();
++  submission->binding = std::move(binding);
++
++  submission->allocator =
++      NS::TransferPtr(mtl_device->newCommandAllocator());
++  submission->event = NS::TransferPtr(mtl_device->newSharedEvent());
++  if (!submission->allocator || !submission->event) {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] failed to create Metal synchronization state");
++  }
++
++  auto pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_group128_swiglu");
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(submission->allocator.get());
++  command_buffer->useResidencySet(submission->binding->residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  encoder->setComputePipelineState(pipeline);
++  encoder->setArgumentTable(submission->binding->arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(N / 64, M / 64, 1),
++      MTL::Size(pipeline->threadExecutionWidth() * 4, 1, 1));
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(submission->event.get(), 1);
++
++  auto& context = metal4_context(mtl_device);
++  context.queue->wait(submission->event.get(), 1);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_swiglu] Metal 4 submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          // Prevent the legacy MLX queue from waiting forever. The failure is
++          // also emitted synchronously to stderr because it occurs off-thread.
++          submission->event->setSignaledValue(2);
++        }
++        submission->allocator->reset();
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(submission->event.get(), 2);
++  mlx_command_buffer->encodeWait(submission->event.get(), 2);
++}
++
++void fast::Metal4Int4FFN::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_ffn] all payloads must be row contiguous");
++    }
++  }
++
++  constexpr int K = 1024;
++  constexpr int hidden = 4608;
++  const auto& x = inputs[0];
++  int M = x.size() / K;
++  output.set_data(allocator::malloc(output.nbytes()));
++
++  const auto& packed_gate = inputs[1];
++  const auto& gate_scales = inputs[2];
++  const auto& packed_up = inputs[3];
++  const auto& up_scales = inputs[4];
++  const auto& down_transposed = inputs[5];
++  const auto& residual = inputs[6];
++  auto buffer = [](const array& value) {
++    return static_cast<MTL::Buffer*>(const_cast<void*>(value.buffer().ptr()));
++  };
++  auto* x_buffer = buffer(x);
++  auto* gate_buffer = buffer(packed_gate);
++  auto* gate_scale_buffer = buffer(gate_scales);
++  auto* up_buffer = buffer(packed_up);
++  auto* up_scale_buffer = buffer(up_scales);
++  auto* down_buffer = buffer(down_transposed);
++  auto* residual_buffer = buffer(residual);
++  auto* output_buffer = buffer(output);
++
++  struct FullSubmission {
++    std::shared_ptr<Metal4FullBinding> binding;
++    NS::SharedPtr<MTL::SharedEvent> event;
++    uint64_t producer_value;
++    uint64_t consumer_value;
++  };
++  auto submission = std::make_shared<FullSubmission>();
++  submission->binding = full_binding_pool().acquire(mtl_device);
++  auto& binding = *submission->binding;
++  if (binding.workspace_rows != M) {
++    binding.temporaries.clear();
++    binding.intermediate_tensor.reset();
++    array workspace_array({M, hidden}, bfloat16, nullptr, {});
++    workspace_array.set_data(allocator::malloc(workspace_array.nbytes()));
++    binding.temporaries.push_back(std::move(workspace_array));
++    auto& workspace = binding.temporaries.back();
++    binding.intermediate_tensor = make_buffer_tensor(
++        buffer(workspace),
++        workspace.offset(),
++        MTL::TensorDataTypeBFloat16,
++        hidden,
++        M);
++    binding.workspace_rows = M;
++  }
++  auto& intermediate = binding.temporaries.front();
++  auto* intermediate_buffer = buffer(intermediate);
++  if (binding.gate_buffer != gate_buffer ||
++      binding.gate_offset != packed_gate.offset()) {
++    binding.gate_buffer = gate_buffer;
++    binding.gate_offset = packed_gate.offset();
++    binding.gate_tensor = make_buffer_tensor(
++        gate_buffer, packed_gate.offset(), kInt4TensorType, hidden, K);
++  }
++  if (binding.up_buffer != up_buffer || binding.up_offset != packed_up.offset()) {
++    binding.up_buffer = up_buffer;
++    binding.up_offset = packed_up.offset();
++    binding.up_tensor = make_buffer_tensor(
++        up_buffer, packed_up.offset(), kInt4TensorType, hidden, K);
++  }
++  if (binding.down_buffer != down_buffer ||
++      binding.down_offset != down_transposed.offset()) {
++    binding.down_buffer = down_buffer;
++    binding.down_offset = down_transposed.offset();
++    binding.down_tensor = make_buffer_tensor(
++        down_buffer,
++        down_transposed.offset(),
++        MTL::TensorDataTypeBFloat16,
++        K,
++        hidden);
++  }
++  binding.tensors.push_back(make_buffer_tensor(
++      x_buffer, x.offset(), MTL::TensorDataTypeBFloat16, K, M));
++  binding.tensors.push_back(make_buffer_tensor(
++      residual_buffer,
++      residual.offset(),
++      MTL::TensorDataTypeBFloat16,
++      K,
++      M));
++  binding.tensors.push_back(make_buffer_tensor(
++      output_buffer,
++      output.offset(),
++      MTL::TensorDataTypeBFloat16,
++      K,
++      M));
++  binding.gate_arguments->setResource(binding.tensors[0]->gpuResourceID(), 0);
++  binding.gate_arguments->setResource(binding.gate_tensor->gpuResourceID(), 1);
++  binding.gate_arguments->setResource(binding.up_tensor->gpuResourceID(), 2);
++  binding.gate_arguments->setResource(
++      binding.intermediate_tensor->gpuResourceID(), 3);
++  binding.gate_arguments->setAddress(
++      gate_scale_buffer->gpuAddress() + gate_scales.offset(), 4);
++  binding.gate_arguments->setAddress(
++      up_scale_buffer->gpuAddress() + up_scales.offset(), 5);
++  binding.down_arguments->setResource(
++      binding.intermediate_tensor->gpuResourceID(), 0);
++  binding.down_arguments->setResource(binding.down_tensor->gpuResourceID(), 1);
++  binding.down_arguments->setResource(binding.tensors[1]->gpuResourceID(), 2);
++  binding.down_arguments->setResource(binding.tensors[2]->gpuResourceID(), 3);
++  std::array<const MTL::Allocation*, 9> allocations{
++      x_buffer,
++      gate_buffer,
++      gate_scale_buffer,
++      up_buffer,
++      up_scale_buffer,
++      intermediate_buffer,
++      down_buffer,
++      residual_buffer,
++      output_buffer};
++  binding.residency->addAllocations(allocations.data(), allocations.size());
++  binding.residency->commit();
++  auto& context = metal4_context(mtl_device);
++  submission->event = context.event;
++  submission->producer_value = context.next_event_value();
++  submission->consumer_value = submission->producer_value + 1;
++
++  auto gate_pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_group128_swiglu");
++  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(submission->binding->allocator.get());
++  command_buffer->useResidencySet(submission->binding->residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  encoder->setComputePipelineState(gate_pipeline);
++  encoder->setArgumentTable(submission->binding->gate_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(hidden / 64, M / 64, 1),
++      MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++  encoder->barrierAfterEncoderStages(
++      MTL::StageDispatch,
++      MTL::StageDispatch,
++      MTL4::VisibilityOptionNone);
++  encoder->setComputePipelineState(down_pipeline);
++  encoder->setArgumentTable(submission->binding->down_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(K / 16, M / 64, 1),
++      MTL::Size(down_pipeline->threadExecutionWidth() * 8, 1, 1));
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(
++      submission->event.get(), submission->producer_value);
++  context.queue->wait(submission->event.get(), submission->producer_value);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_ffn] Metal 4 submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          submission->event->setSignaledValue(submission->consumer_value);
++        }
++        full_binding_pool().release(std::move(submission->binding));
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(
++      submission->event.get(), submission->consumer_value);
++  mlx_command_buffer->encodeWait(
++      submission->event.get(), submission->consumer_value);
++}
++
++void fast::Metal4Int4AttentionLayer::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++  int M = inputs[0].size() / 1024;
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_attention_layer] all inputs must be row contiguous");
++    }
++  }
++  output.set_data(allocator::malloc(output.nbytes()));
++  auto buffer = [](const array& value) {
++    return static_cast<MTL::Buffer*>(const_cast<void*>(value.buffer().ptr()));
++  };
++  auto address = [&](const array& value) {
++    return buffer(value)->gpuAddress() + value.offset();
++  };
++
++  struct LayerSubmission {
++    std::shared_ptr<Metal4LayerBinding> binding;
++    NS::SharedPtr<MTL::SharedEvent> event;
++    uint64_t producer_value;
++    uint64_t consumer_value;
++  };
++  auto submission = std::make_shared<LayerSubmission>();
++  submission->binding = layer_binding_pool().acquire(mtl_device);
++  auto& binding = *submission->binding;
++
++  if (binding.workspace_rows != M) {
++    binding.workspaces.clear();
++    binding.workspace_tensors.clear();
++    struct WorkspaceShape {
++      int rows;
++      int columns;
++    };
++    const std::array<WorkspaceShape, 7> shapes{{
++        {M, 1024},
++        {M, 2048},
++        {M, 1024},
++        {M, 1024},
++        {M, 1024},
++        {M, 1024},
++        {M, 4608},
++    }};
++    binding.workspaces.reserve(shapes.size());
++    binding.workspace_tensors.reserve(shapes.size());
++    for (const auto shape : shapes) {
++      array workspace({shape.rows, shape.columns}, bfloat16, nullptr, {});
++      workspace.set_data(allocator::malloc(workspace.nbytes()));
++      binding.workspaces.push_back(std::move(workspace));
++      auto& retained = binding.workspaces.back();
++      binding.workspace_tensors.push_back(make_buffer_tensor(
++          buffer(retained),
++          retained.offset(),
++          MTL::TensorDataTypeBFloat16,
++          shape.columns,
++          shape.rows));
++    }
++    binding.workspace_rows = M;
++  }
++
++  constexpr std::array<int, 5> weight_indices{3, 6, 8, 10, 12};
++  std::array<MTL::Buffer*, 5> current_weight_buffers{};
++  std::array<int64_t, 5> current_weight_offsets{};
++  bool weight_changed = binding.weight_tensors.size() != 5;
++  for (int i = 0; i < 5; ++i) {
++    current_weight_buffers[i] = buffer(inputs[weight_indices[i]]);
++    current_weight_offsets[i] = inputs[weight_indices[i]].offset();
++    weight_changed = weight_changed ||
++        binding.weight_buffers[i] != current_weight_buffers[i] ||
++        binding.weight_offsets[i] != current_weight_offsets[i];
++  }
++  if (weight_changed) {
++    binding.weight_buffers = current_weight_buffers;
++    binding.weight_offsets = current_weight_offsets;
++    binding.weight_tensors.clear();
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[0],
++        current_weight_offsets[0],
++        MTL::TensorDataTypeBFloat16,
++        2048,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[1],
++        current_weight_offsets[1],
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[2],
++        current_weight_offsets[2],
++        kInt4TensorType,
++        4608,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[3],
++        current_weight_offsets[3],
++        kInt4TensorType,
++        4608,
++        1024));
++    binding.weight_tensors.push_back(make_buffer_tensor(
++        current_weight_buffers[4],
++        current_weight_offsets[4],
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        4608));
++  }
++
++  binding.dynamic_tensors.push_back(make_buffer_tensor(
++      buffer(inputs[0]),
++      inputs[0].offset(),
++      MTL::TensorDataTypeBFloat16,
++      1024,
++      M));
++  binding.dynamic_tensors.push_back(make_buffer_tensor(
++      buffer(output),
++      output.offset(),
++      MTL::TensorDataTypeBFloat16,
++      1024,
++      M));
++
++  auto workspace_address = [&](int index) {
++    return buffer(binding.workspaces[index])->gpuAddress() +
++        binding.workspaces[index].offset();
++  };
++  binding.norm_arguments->setAddress(address(inputs[0]), 0);
++  binding.norm_arguments->setAddress(address(inputs[2]), 1);
++  binding.norm_arguments->setAddress(workspace_address(0), 2);
++  binding.qkv_arguments->setResource(
++      binding.workspace_tensors[0]->gpuResourceID(), 0);
++  binding.qkv_arguments->setResource(
++      binding.weight_tensors[0]->gpuResourceID(), 1);
++  binding.qkv_arguments->setResource(
++      binding.workspace_tensors[1]->gpuResourceID(), 2);
++  binding.qk_arguments->setAddress(workspace_address(1), 0);
++  binding.qk_arguments->setAddress(address(inputs[4]), 1);
++  binding.qk_arguments->setAddress(address(inputs[5]), 2);
++  binding.attention_arguments->setAddress(workspace_address(1), 0);
++  binding.attention_arguments->setAddress(address(inputs[1]), 1);
++  binding.attention_arguments->setAddress(workspace_address(2), 2);
++  binding.out_arguments->setResource(
++      binding.workspace_tensors[2]->gpuResourceID(), 0);
++  binding.out_arguments->setResource(
++      binding.weight_tensors[1]->gpuResourceID(), 1);
++  binding.out_arguments->setResource(
++      binding.workspace_tensors[3]->gpuResourceID(), 2);
++  binding.residual_norm_arguments->setAddress(address(inputs[0]), 0);
++  binding.residual_norm_arguments->setAddress(workspace_address(3), 1);
++  binding.residual_norm_arguments->setAddress(address(inputs[7]), 2);
++  binding.residual_norm_arguments->setAddress(workspace_address(4), 3);
++  binding.residual_norm_arguments->setAddress(workspace_address(5), 4);
++  binding.gate_arguments->setResource(
++      binding.workspace_tensors[5]->gpuResourceID(), 0);
++  binding.gate_arguments->setResource(
++      binding.weight_tensors[2]->gpuResourceID(), 1);
++  binding.gate_arguments->setResource(
++      binding.weight_tensors[3]->gpuResourceID(), 2);
++  binding.gate_arguments->setResource(
++      binding.workspace_tensors[6]->gpuResourceID(), 3);
++  binding.gate_arguments->setAddress(address(inputs[9]), 4);
++  binding.gate_arguments->setAddress(address(inputs[11]), 5);
++  binding.down_arguments->setResource(
++      binding.workspace_tensors[6]->gpuResourceID(), 0);
++  binding.down_arguments->setResource(
++      binding.weight_tensors[4]->gpuResourceID(), 1);
++  binding.down_arguments->setResource(
++      binding.workspace_tensors[4]->gpuResourceID(), 2);
++  binding.down_arguments->setResource(
++      binding.dynamic_tensors[1]->gpuResourceID(), 3);
++
++  std::array<const MTL::Allocation*, 21> allocations{};
++  int allocation_index = 0;
++  for (const auto& input : inputs) {
++    allocations[allocation_index++] = buffer(input);
++  }
++  allocations[allocation_index++] = buffer(output);
++  for (const auto& workspace : binding.workspaces) {
++    allocations[allocation_index++] = buffer(workspace);
++  }
++  binding.residency->addAllocations(allocations.data(), allocation_index);
++  binding.residency->commit();
++
++  auto norm_pipeline = device.get_kernel("metal4_bfloat_rmsnorm_1024");
++  auto matmul_pipeline = device.get_kernel("metal4_mpp_bfloat_matmul_64x16");
++  auto qk_pipeline = device.get_kernel("metal4_bfloat_qk_norm_rope_64");
++  auto attention_pipeline = device.get_kernel("metal4_bfloat_gqa_64");
++  auto residual_norm_pipeline =
++      device.get_kernel("metal4_bfloat_residual_rmsnorm_1024");
++  auto gate_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_group128_swiglu");
++  auto down_pipeline = device.get_kernel("metal4_mpp_bfloat_down_residual");
++
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(binding.allocator.get());
++  command_buffer->useResidencySet(binding.residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  auto barrier = [&] {
++    encoder->barrierAfterEncoderStages(
++        MTL::StageDispatch,
++        MTL::StageDispatch,
++        MTL4::VisibilityOptionNone);
++  };
++  encoder->setComputePipelineState(norm_pipeline);
++  encoder->setArgumentTable(binding.norm_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(matmul_pipeline);
++  encoder->setArgumentTable(binding.qkv_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(2048 / 16, M / 64, 1),
++      MTL::Size(matmul_pipeline->threadExecutionWidth() * 8, 1, 1));
++  barrier();
++  const char* layer_debug = std::getenv("MLX_METAL4_LAYER_DEBUG");
++  if (!(layer_debug && strcmp(layer_debug, "qkv") == 0)) {
++    encoder->setComputePipelineState(qk_pipeline);
++    encoder->setArgumentTable(binding.qk_arguments.get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(M, 24, 1), MTL::Size(32, 1, 1));
++  }
++  barrier();
++  encoder->setComputePipelineState(attention_pipeline);
++  encoder->setArgumentTable(binding.attention_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 16, 1), MTL::Size(32, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(matmul_pipeline);
++  encoder->setArgumentTable(binding.out_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(1024 / 16, M / 64, 1),
++      MTL::Size(matmul_pipeline->threadExecutionWidth() * 8, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(residual_norm_pipeline);
++  encoder->setArgumentTable(binding.residual_norm_arguments.get());
++  encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(gate_pipeline);
++  encoder->setArgumentTable(binding.gate_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(4608 / 64, M / 64, 1),
++      MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++  barrier();
++  encoder->setComputePipelineState(down_pipeline);
++  encoder->setArgumentTable(binding.down_arguments.get());
++  encoder->dispatchThreadgroups(
++      MTL::Size(1024 / 16, M / 64, 1),
++      MTL::Size(down_pipeline->threadExecutionWidth() * 8, 1, 1));
++  if (const char* debug_stage = layer_debug) {
++    int workspace = -1;
++    if (strcmp(debug_stage, "norm1") == 0) workspace = 0;
++    if (strcmp(debug_stage, "q") == 0) workspace = 1;
++    if (strcmp(debug_stage, "qkv") == 0) workspace = 1;
++    if (strcmp(debug_stage, "attention") == 0) workspace = 2;
++    if (strcmp(debug_stage, "update") == 0) workspace = 3;
++    if (strcmp(debug_stage, "residual") == 0) workspace = 4;
++    if (strcmp(debug_stage, "norm2") == 0) workspace = 5;
++    if (workspace >= 0) {
++      barrier();
++      auto copy_pipeline = device.get_kernel("metal4_bfloat_copy_65536");
++      binding.debug_copy_arguments->setAddress(
++          workspace_address(workspace), 0);
++      binding.debug_copy_arguments->setAddress(address(output), 1);
++      encoder->setComputePipelineState(copy_pipeline);
++      encoder->setArgumentTable(binding.debug_copy_arguments.get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(65536 / 256, 1, 1), MTL::Size(256, 1, 1));
++    }
++  }
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& context = metal4_context(mtl_device);
++  submission->event = context.event;
++  submission->producer_value = context.next_event_value();
++  submission->consumer_value = submission->producer_value + 1;
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(
++      submission->event.get(), submission->producer_value);
++  context.queue->wait(submission->event.get(), submission->producer_value);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_attention_layer] submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          submission->event->setSignaledValue(submission->consumer_value);
++        }
++        layer_binding_pool().release(std::move(submission->binding));
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(
++      submission->event.get(), submission->consumer_value);
++  mlx_command_buffer->encodeWait(
++      submission->event.get(), submission->consumer_value);
++}
++
++void fast::Metal4Int4Region3::eval_gpu(
++    const std::vector<array>& inputs,
++    std::vector<array>& outputs) {
++  auto& stream = this->stream();
++  auto& device = metal::device(stream.device);
++  auto* mtl_device = device.mtl_device();
++  auto& output = outputs[0];
++  bool pooled_output = output.dtype() == float32;
++  bool token_input = inputs[0].dtype() == int32;
++  int input_header = token_input ? 3 : 2;
++  int weight_count = static_cast<int>(inputs.size()) - input_header;
++  bool has_final_norm = weight_count == 177 || weight_count == 209;
++  bool operator_int4 = weight_count == 208 || weight_count == 209;
++  int layer_stride = operator_int4 ? 13 : 11;
++  int layer_count = static_cast<int>(
++      (weight_count - (has_final_norm ? 1 : 0)) / layer_stride);
++  bool combined_ffn = layer_count == 16;
++  if (pooled_output && (!combined_ffn || !has_final_norm)) {
++    throw std::runtime_error(
++        "[metal4_int4_region3] pooled output requires the full encoder and final norm");
++  }
++  int first_gate_scale = operator_int4 ? 9 : 7;
++  int gate_scale_groups = combined_ffn
++      ? inputs[input_header + first_gate_scale].shape(0)
++      : 8;
++  constexpr std::array<bool, 16> full_convolution{
++      true, true, false, true, true, false, true, true,
++      false, true, false, true, false, true, false, true};
++  auto is_convolution = [&](int layer) {
++    return layer_count == 3 ? layer == 1 : full_convolution[layer];
++  };
++  for (const auto& input : inputs) {
++    if (!input.flags().row_contiguous) {
++      throw std::runtime_error(
++          "[metal4_int4_region3] all inputs must be row contiguous");
++    }
++  }
++  output.set_data(allocator::malloc(output.nbytes()));
++  auto buffer = [](const array& value) {
++    return static_cast<MTL::Buffer*>(const_cast<void*>(value.buffer().ptr()));
++  };
++  auto address = [&](const array& value) {
++    return buffer(value)->gpuAddress() + value.offset();
++  };
++
++  struct RegionSubmission {
++    std::shared_ptr<Metal4Region3Binding> binding;
++    NS::SharedPtr<MTL::SharedEvent> event;
++    NS::SharedPtr<MTL4::CounterHeap> counter_heap;
++    int layer_count{0};
++    int stage_count{0};
++    uint64_t producer_value;
++    uint64_t consumer_value;
++  };
++  auto submission = std::make_shared<RegionSubmission>();
++  submission->binding = region3_binding_pool().acquire(mtl_device);
++  submission->layer_count = layer_count;
++  submission->stage_count = combined_ffn ? 9 : 8;
++  auto& binding = *submission->binding;
++  int M = token_input ? inputs[0].size() : inputs[0].size() / 1024;
++
++  if (binding.workspace_rows != M) {
++    binding.workspaces.clear();
++    binding.workspace_tensors.clear();
++    struct WorkspaceShape {
++      int columns;
++    };
++    constexpr std::array<WorkspaceShape, 10> shapes{{
++        {1024}, // normalized operator input
++        {3072}, // QKV or convolution projection
++        {1024}, // attention result or depthwise-convolution result
++        {1024}, // output projection
++        {1024}, // combined residual
++        {1024}, // FFN normalized input
++        {9216}, // combined gate/up projection or legacy SwiGLU output
++        {1024}, // hidden ping-pong A
++        {1024}, // hidden ping-pong B
++        {4608}, // combined-projection SwiGLU result
++    }};
++    binding.workspaces.reserve(shapes.size());
++    for (const auto shape : shapes) {
++      array workspace({M, shape.columns}, bfloat16, nullptr, {});
++      workspace.set_data(allocator::malloc(workspace.nbytes()));
++      binding.workspaces.push_back(std::move(workspace));
++    }
++    auto tensor = [&](int workspace, int width) {
++      auto& value = binding.workspaces[workspace];
++      return make_buffer_tensor(
++          buffer(value),
++          value.offset(),
++          MTL::TensorDataTypeBFloat16,
++          width,
++          M);
++    };
++    binding.workspace_tensors.push_back(tensor(0, 1024));
++    binding.workspace_tensors.push_back(tensor(1, 2048));
++    binding.workspace_tensors.push_back(tensor(1, 3072));
++    binding.workspace_tensors.push_back(tensor(2, 1024));
++    binding.workspace_tensors.push_back(tensor(3, 1024));
++    binding.workspace_tensors.push_back(tensor(4, 1024));
++    binding.workspace_tensors.push_back(tensor(5, 1024));
++    binding.workspace_tensors.push_back(tensor(6, 9216));
++    binding.workspace_tensors.push_back(tensor(6, 4608));
++    binding.workspace_tensors.push_back(tensor(7, 1024));
++    binding.workspace_tensors.push_back(tensor(8, 1024));
++    binding.workspace_tensors.push_back(tensor(9, 4608));
++    binding.workspace_rows = M;
++  }
++
++  if (!token_input) {
++    binding.dynamic_tensors.push_back(make_buffer_tensor(
++        buffer(inputs[0]),
++        inputs[0].offset(),
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        M));
++  }
++  if (!pooled_output) {
++    binding.dynamic_tensors.push_back(make_buffer_tensor(
++        buffer(output),
++        output.offset(),
++        MTL::TensorDataTypeBFloat16,
++        1024,
++        M));
++  }
++
++  std::array<int, 5> tensor_offsets =
++      operator_int4 ? std::array<int, 5>{1, 5, 8, 10, 12}
++                    : std::array<int, 5>{1, 4, 6, 8, 10};
++  bool weights_changed =
++      binding.weight_tensors.size() != static_cast<size_t>(layer_count * 5);
++  int weight_tensor_index = 0;
++  for (int layer = 0; layer < layer_count; ++layer) {
++    int base = input_header + layer * layer_stride;
++    for (int relative : tensor_offsets) {
++      const auto& value = inputs[base + relative];
++      auto* current_buffer = buffer(value);
++      auto current_offset = value.offset();
++      weights_changed = weights_changed ||
++          binding.weight_buffers[weight_tensor_index] != current_buffer ||
++          binding.weight_offsets[weight_tensor_index] != current_offset;
++      binding.weight_buffers[weight_tensor_index] = current_buffer;
++      binding.weight_offsets[weight_tensor_index] = current_offset;
++      ++weight_tensor_index;
++    }
++  }
++  if (weights_changed) {
++    binding.weight_tensors.clear();
++    for (int layer = 0; layer < layer_count; ++layer) {
++      int base = input_header + layer * layer_stride;
++      bool convolution = is_convolution(layer);
++      auto add_tensor = [&](int relative, MTL::TensorDataType type, int width, int height) {
++        const auto& value = inputs[base + relative];
++        binding.weight_tensors.push_back(make_buffer_tensor(
++            buffer(value), value.offset(), type, width, height));
++      };
++      add_tensor(
++          1,
++          operator_int4 ? kInt4TensorType : MTL::TensorDataTypeBFloat16,
++          convolution ? 3072 : 2048,
++          1024);
++      add_tensor(
++          operator_int4 ? 5 : 4,
++          operator_int4 ? kInt4TensorType : MTL::TensorDataTypeBFloat16,
++          1024,
++          1024);
++      add_tensor(
++          operator_int4 ? 8 : 6,
++          kInt4TensorType,
++          combined_ffn ? 9216 : 4608,
++          1024);
++      add_tensor(
++          operator_int4 ? 10 : 8,
++          kInt4TensorType,
++          4608,
++          1024);
++      add_tensor(
++          operator_int4 ? 12 : 10,
++          MTL::TensorDataTypeBFloat16,
++          1024,
++          4608);
++    }
++  }
++
++  auto workspace_address = [&](int index) {
++    return address(binding.workspaces[index]);
++  };
++  auto source_address = [&](int layer) {
++    if (layer == 0) {
++      return token_input ? workspace_address(8) : address(inputs[0]);
++    }
++    return workspace_address(layer % 2 ? 7 : 8);
++  };
++  auto target_tensor = [&](int layer) -> MTL::Tensor* {
++    if (layer == layer_count - 1 && !has_final_norm) {
++      return binding.dynamic_tensors[1].get();
++    }
++    return binding.workspace_tensors[layer % 2 ? 10 : 9].get();
++  };
++
++  for (int layer = 0; layer < layer_count; ++layer) {
++    int base = input_header + layer * layer_stride;
++    int weight = layer * 5;
++    bool convolution = is_convolution(layer);
++    int auxiliary_1 = operator_int4 ? 3 : 2;
++    int auxiliary_2 = operator_int4 ? 4 : 3;
++    int ffn_norm = operator_int4 ? 7 : 5;
++    int gate_scale = operator_int4 ? 9 : 7;
++    int up_scale = operator_int4 ? 11 : 9;
++    auto& arguments = binding.arguments[layer];
++    arguments[0]->setAddress(source_address(layer), 0);
++    arguments[0]->setAddress(address(inputs[base]), 1);
++    arguments[0]->setAddress(workspace_address(0), 2);
++    arguments[1]->setResource(binding.workspace_tensors[0]->gpuResourceID(), 0);
++    arguments[1]->setResource(binding.weight_tensors[weight]->gpuResourceID(), 1);
++    arguments[1]->setResource(
++        binding.workspace_tensors[convolution ? 2 : 1]->gpuResourceID(), 2);
++    if (operator_int4) {
++      arguments[1]->setAddress(address(inputs[base + 2]), 3);
++    }
++    if (convolution) {
++      arguments[2]->setAddress(workspace_address(1), 0);
++      arguments[2]->setAddress(address(inputs[1]), 1);
++      arguments[3]->setAddress(workspace_address(1), 0);
++      arguments[3]->setAddress(address(inputs[base + auxiliary_1]), 1);
++      arguments[3]->setAddress(workspace_address(2), 2);
++      arguments[3]->setAddress(address(inputs[1]), 3);
++    } else {
++      arguments[2]->setAddress(workspace_address(1), 0);
++      arguments[2]->setAddress(address(inputs[base + auxiliary_1]), 1);
++      arguments[2]->setAddress(address(inputs[base + auxiliary_2]), 2);
++      arguments[3]->setAddress(workspace_address(1), 0);
++      arguments[3]->setAddress(address(inputs[1]), 1);
++      arguments[3]->setAddress(workspace_address(2), 2);
++    }
++    arguments[4]->setResource(binding.workspace_tensors[3]->gpuResourceID(), 0);
++    arguments[4]->setResource(binding.weight_tensors[weight + 1]->gpuResourceID(), 1);
++    arguments[4]->setResource(binding.workspace_tensors[4]->gpuResourceID(), 2);
++    if (operator_int4) {
++      arguments[4]->setAddress(address(inputs[base + 6]), 3);
++    }
++    arguments[5]->setAddress(source_address(layer), 0);
++    arguments[5]->setAddress(workspace_address(3), 1);
++    arguments[5]->setAddress(address(inputs[base + ffn_norm]), 2);
++    arguments[5]->setAddress(workspace_address(4), 3);
++    arguments[5]->setAddress(workspace_address(5), 4);
++    arguments[6]->setResource(binding.workspace_tensors[6]->gpuResourceID(), 0);
++    arguments[6]->setResource(binding.weight_tensors[weight + 2]->gpuResourceID(), 1);
++    if (combined_ffn) {
++      arguments[6]->setResource(binding.workspace_tensors[7]->gpuResourceID(), 2);
++      arguments[6]->setAddress(address(inputs[base + gate_scale]), 3);
++      arguments[6]->setAddress(workspace_address(9), 4);
++      arguments[7]->setAddress(workspace_address(6), 0);
++      arguments[7]->setAddress(workspace_address(9), 1);
++    } else {
++      arguments[6]->setResource(binding.weight_tensors[weight + 3]->gpuResourceID(), 2);
++      arguments[6]->setResource(binding.workspace_tensors[8]->gpuResourceID(), 3);
++      arguments[6]->setAddress(address(inputs[base + gate_scale]), 4);
++      arguments[6]->setAddress(address(inputs[base + up_scale]), 5);
++    }
++    arguments[8]->setResource(
++        binding.workspace_tensors[combined_ffn ? 11 : 8]->gpuResourceID(), 0);
++    arguments[8]->setResource(binding.weight_tensors[weight + 4]->gpuResourceID(), 1);
++    arguments[8]->setResource(binding.workspace_tensors[5]->gpuResourceID(), 2);
++    arguments[8]->setResource(target_tensor(layer)->gpuResourceID(), 3);
++  }
++  if (has_final_norm) {
++    int final_workspace = (layer_count - 1) % 2 ? 8 : 7;
++    int final_norm_index = input_header + layer_count * layer_stride;
++    binding.final_norm_arguments->setAddress(
++        workspace_address(final_workspace), 0);
++    binding.final_norm_arguments->setAddress(address(inputs[final_norm_index]), 1);
++    binding.final_norm_arguments->setAddress(
++        pooled_output ? workspace_address(0) : address(output), 2);
++    if (pooled_output) {
++      binding.pooled_arguments->setAddress(workspace_address(0), 0);
++      binding.pooled_arguments->setAddress(address(inputs[1]), 1);
++      binding.pooled_arguments->setAddress(address(output), 2);
++    }
++  }
++
++  std::array<const MTL::Allocation*, 256> allocations{};
++  int allocation_index = 0;
++  for (const auto& input : inputs) {
++    allocations[allocation_index++] = buffer(input);
++  }
++  allocations[allocation_index++] = buffer(output);
++  for (const auto& workspace : binding.workspaces) {
++    allocations[allocation_index++] = buffer(workspace);
++  }
++  binding.residency->addAllocations(allocations.data(), allocation_index);
++  binding.residency->commit();
++
++  auto norm_pipeline = device.get_kernel("metal4_bfloat_rmsnorm_1024");
++  auto embedding_pipeline = device.get_kernel("metal4_bfloat_embedding_64");
++  auto pooled_pipeline =
++      device.get_kernel("metal4_bfloat_masked_mean_l2_64");
++  auto matmul_pipeline = device.get_kernel("metal4_mpp_bfloat_matmul_64x16");
++  auto matmul_wide_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x64");
++  auto matmul_n32_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x32_sg4");
++  auto matmul_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x32_sg8");
++  auto matmul_n128_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_matmul_64x128_sg4");
++  auto int4_matmul_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul");
++  auto int4_matmul_n32_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32");
++  auto int4_matmul_n32_swiglu_pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_perchannel_matmul_n32_swiglu");
++  auto int4_matmul_n64_swiglu_pipeline = device.get_kernel(
++      "metal4_mpp_bfloat_int4_perchannel_matmul_n64_swiglu");
++  auto int4_matmul_n32_sg2_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg2");
++  auto int4_matmul_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n32_sg8");
++  auto int4_matmul_n128_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_perchannel_matmul_n128");
++  auto qk_pipeline = device.get_kernel("metal4_bfloat_qk_norm_rope_64");
++  auto attention_pipeline = device.get_kernel("metal4_bfloat_gqa_64");
++  auto conv_prepare_pipeline = device.get_kernel("metal4_bfloat_conv_prepare_64");
++  auto conv_pipeline = device.get_kernel("metal4_bfloat_depthwise_conv3_64");
++  auto fused_conv_pipeline =
++      device.get_kernel("metal4_bfloat_fused_depthwise_conv3_64");
++  auto residual_norm_pipeline =
++      device.get_kernel("metal4_bfloat_residual_rmsnorm_1024");
++  auto gate_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_group128_swiglu");
++  auto combined_gate_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_group128_matmul");
++  auto combined_gate256_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_int4_group256_matmul");
++  auto swiglu_pipeline =
++      device.get_kernel("metal4_bfloat_interleaved_swiglu_4608");
++  auto down_n16_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual");
++  auto down_pipeline = down_n16_sg8_pipeline;
++  auto down_n8_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n8_sg8");
++  auto down_n8_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n8_sg4");
++  auto down_sg4_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_sg4");
++  auto down_n32_sg8_pipeline =
++      device.get_kernel("metal4_mpp_bfloat_down_residual_n32_sg8");
++
++  int perchannel_gate_tile = 32;
++  int perchannel_gate_simdgroups = 4;
++  auto perchannel_gate_pipeline = int4_matmul_n32_pipeline;
++  if (const char* requested_tile = std::getenv("MLX_METAL4_GATE_TILE")) {
++    if (std::strcmp(requested_tile, "64") == 0) {
++      perchannel_gate_tile = 64;
++      perchannel_gate_pipeline = int4_matmul_pipeline;
++    } else if (std::strcmp(requested_tile, "32") != 0) {
++      if (std::strcmp(requested_tile, "128") != 0) {
++        throw std::runtime_error(
++            "MLX_METAL4_GATE_TILE must be one of 32, 64, or 128");
++      }
++      perchannel_gate_tile = 128;
++      perchannel_gate_pipeline = int4_matmul_n128_pipeline;
++    }
++  }
++  if (const char* requested_simdgroups =
++          std::getenv("MLX_METAL4_GATE_SIMDGROUPS")) {
++    if (perchannel_gate_tile != 32) {
++      throw std::runtime_error(
++          "MLX_METAL4_GATE_SIMDGROUPS is supported only with gate tile 32");
++    }
++    if (std::strcmp(requested_simdgroups, "2") == 0) {
++      perchannel_gate_simdgroups = 2;
++      perchannel_gate_pipeline = int4_matmul_n32_sg2_pipeline;
++    } else if (std::strcmp(requested_simdgroups, "8") == 0) {
++      perchannel_gate_simdgroups = 8;
++      perchannel_gate_pipeline = int4_matmul_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_simdgroups, "4") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_GATE_SIMDGROUPS must be one of 2, 4, or 8");
++    }
++  }
++
++  int down_tile = M == 64 ? 8 : 16;
++  int down_simdgroups = M == 64 ? 4 : 8;
++  if (M == 64) down_pipeline = down_n8_sg4_pipeline;
++  if (const char* requested_down = std::getenv("MLX_METAL4_DOWN_VARIANT")) {
++    if (std::strcmp(requested_down, "n8_sg8") == 0) {
++      down_tile = 8;
++      down_simdgroups = 8;
++      down_pipeline = down_n8_sg8_pipeline;
++    } else if (std::strcmp(requested_down, "n8_sg4") == 0) {
++      down_tile = 8;
++      down_simdgroups = 4;
++      down_pipeline = down_n8_sg4_pipeline;
++    } else if (std::strcmp(requested_down, "n16_sg4") == 0) {
++      down_tile = 16;
++      down_simdgroups = 4;
++      down_pipeline = down_sg4_pipeline;
++    } else if (std::strcmp(requested_down, "n32_sg8") == 0) {
++      down_tile = 32;
++      down_simdgroups = 8;
++      down_pipeline = down_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_down, "n16_sg8") == 0) {
++      down_tile = 16;
++      down_simdgroups = 8;
++      down_pipeline = down_n16_sg8_pipeline;
++    } else {
++      throw std::runtime_error(
++          "MLX_METAL4_DOWN_VARIANT must be n8_sg4, n8_sg8, n16_sg4, "
++          "n16_sg8, or n32_sg8");
++    }
++  }
++
++  int conv_projection_tile = 64;
++  int conv_projection_simdgroups = 4;
++  auto conv_projection_pipeline = matmul_wide_pipeline;
++  if (const char* requested_projection =
++          std::getenv("MLX_METAL4_CONV_PROJECTION_VARIANT")) {
++    if (std::strcmp(requested_projection, "n32_sg4") == 0) {
++      conv_projection_tile = 32;
++      conv_projection_pipeline = matmul_n32_sg4_pipeline;
++    } else if (std::strcmp(requested_projection, "n32_sg8") == 0) {
++      conv_projection_tile = 32;
++      conv_projection_simdgroups = 8;
++      conv_projection_pipeline = matmul_n32_sg8_pipeline;
++    } else if (std::strcmp(requested_projection, "n128_sg4") == 0) {
++      conv_projection_tile = 128;
++      conv_projection_pipeline = matmul_n128_sg4_pipeline;
++    } else if (std::strcmp(requested_projection, "n64_sg4") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_CONV_PROJECTION_VARIANT must be n32_sg4, n32_sg8, "
++          "n64_sg4, or n128_sg4");
++    }
++  }
++  bool fuse_conv_prepare = false;
++  if (const char* requested_fusion =
++          std::getenv("MLX_METAL4_FUSE_CONV_PREPARE")) {
++    if (std::strcmp(requested_fusion, "0") == 0) {
++      fuse_conv_prepare = false;
++    } else if (std::strcmp(requested_fusion, "1") != 0) {
++      throw std::runtime_error(
++          "MLX_METAL4_FUSE_CONV_PREPARE must be 0 or 1");
++    }
++  }
++  bool fuse_swiglu = true;
++  if (const char* requested_fusion = std::getenv("MLX_METAL4_FUSE_SWIGLU")) {
++    if (std::strcmp(requested_fusion, "0") == 0) {
++      fuse_swiglu = false;
++    } else if (std::strcmp(requested_fusion, "1") == 0) {
++      fuse_swiglu = true;
++    } else {
++      throw std::runtime_error("MLX_METAL4_FUSE_SWIGLU must be 0 or 1");
++    }
++  }
++  if (fuse_swiglu &&
++      (gate_scale_groups != 1 ||
++       (perchannel_gate_tile != 32 && perchannel_gate_tile != 64) ||
++       perchannel_gate_simdgroups != 4)) {
++    throw std::runtime_error(
++        "MLX_METAL4_FUSE_SWIGLU requires an N32 or N64 SG4 per-channel gate");
++  }
++
++  auto command_buffer = NS::TransferPtr(mtl_device->newCommandBuffer());
++  command_buffer->beginCommandBuffer(binding.allocator.get());
++  command_buffer->useResidencySet(binding.residency.get());
++  auto* encoder = command_buffer->computeCommandEncoder();
++  if (std::getenv("MLX_METAL4_PROFILE")) {
++    auto descriptor =
++        NS::TransferPtr(MTL4::CounterHeapDescriptor::alloc()->init());
++    descriptor->setType(MTL4::CounterHeapTypeTimestamp);
++    descriptor->setCount(layer_count * submission->stage_count + 1);
++    NS::Error* error = nullptr;
++    submission->counter_heap = NS::TransferPtr(
++        mtl_device->newCounterHeap(descriptor.get(), &error));
++    if (!submission->counter_heap) {
++      throw std::runtime_error(
++          "[metal4_int4_region3] timestamp heap creation failed");
++    }
++    encoder->writeTimestamp(
++        MTL4::TimestampGranularityPrecise,
++        submission->counter_heap.get(),
++        0);
++  }
++  auto barrier = [&] {
++    encoder->barrierAfterEncoderStages(
++        MTL::StageDispatch,
++        MTL::StageDispatch,
++        MTL4::VisibilityOptionNone);
++  };
++  if (token_input) {
++    binding.embedding_arguments->setAddress(address(inputs[0]), 0);
++    binding.embedding_arguments->setAddress(address(inputs[2]), 1);
++    binding.embedding_arguments->setAddress(workspace_address(8), 2);
++    encoder->setComputePipelineState(embedding_pipeline);
++    encoder->setArgumentTable(binding.embedding_arguments.get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++    barrier();
++  }
++  int timestamp_index = 1;
++  auto timestamp = [&] {
++    if (submission->counter_heap) {
++      encoder->writeTimestamp(
++          MTL4::TimestampGranularityPrecise,
++          submission->counter_heap.get(),
++          timestamp_index++);
++    }
++  };
++  for (int layer = 0; layer < layer_count; ++layer) {
++    bool convolution = is_convolution(layer);
++    auto& arguments = binding.arguments[layer];
++    encoder->setComputePipelineState(norm_pipeline);
++    encoder->setArgumentTable(arguments[0].get());
++    encoder->dispatchThreadgroups(MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++    timestamp();
++    barrier();
++    auto projection_pipeline = operator_int4
++        ? int4_matmul_pipeline
++        : (convolution ? conv_projection_pipeline : matmul_pipeline);
++    encoder->setComputePipelineState(projection_pipeline);
++    encoder->setArgumentTable(arguments[1].get());
++    int projection_width = convolution ? 3072 : 2048;
++    int projection_tile = operator_int4
++        ? 64
++        : (convolution ? conv_projection_tile : 16);
++    int projection_simdgroups = operator_int4
++        ? 4
++        : (convolution ? conv_projection_simdgroups : 8);
++    encoder->dispatchThreadgroups(
++        MTL::Size(projection_width / projection_tile, M / 64, 1),
++        MTL::Size(
++            projection_pipeline->threadExecutionWidth() *
++                projection_simdgroups,
++            1,
++            1));
++    timestamp();
++    barrier();
++    if (convolution) {
++      if (fuse_conv_prepare) {
++        // Preserve the nine-stage profiler alignment: the zero-length slot is
++        // the retired prepare dispatch, followed by the fused convolution.
++        timestamp();
++        encoder->setComputePipelineState(fused_conv_pipeline);
++        encoder->setArgumentTable(arguments[3].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++      } else {
++        encoder->setComputePipelineState(conv_prepare_pipeline);
++        encoder->setArgumentTable(arguments[2].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++        barrier();
++        encoder->setComputePipelineState(conv_pipeline);
++        encoder->setArgumentTable(arguments[3].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++      }
++    } else {
++      encoder->setComputePipelineState(qk_pipeline);
++      encoder->setArgumentTable(arguments[2].get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(M, 24, 1), MTL::Size(32, 1, 1));
++      timestamp();
++      barrier();
++      encoder->setComputePipelineState(attention_pipeline);
++      encoder->setArgumentTable(arguments[3].get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(M, 16, 1), MTL::Size(32, 1, 1));
++      timestamp();
++    }
++    barrier();
++    auto output_pipeline =
++        operator_int4 ? int4_matmul_pipeline : matmul_pipeline;
++    encoder->setComputePipelineState(output_pipeline);
++    encoder->setArgumentTable(arguments[4].get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(1024 / (operator_int4 ? 64 : 16), M / 64, 1),
++        MTL::Size(
++            output_pipeline->threadExecutionWidth() * (operator_int4 ? 4 : 8),
++            1,
++            1));
++    timestamp();
++    barrier();
++    encoder->setComputePipelineState(residual_norm_pipeline);
++    encoder->setArgumentTable(arguments[5].get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++    timestamp();
++    barrier();
++    if (combined_ffn) {
++      auto selected_gate_pipeline = gate_scale_groups == 1
++          ? (fuse_swiglu
++                 ? (perchannel_gate_tile == 32
++                        ? int4_matmul_n32_swiglu_pipeline
++                        : int4_matmul_n64_swiglu_pipeline)
++                         : perchannel_gate_pipeline)
++          : (gate_scale_groups == 4
++                 ? combined_gate256_pipeline
++                 : combined_gate_pipeline);
++      int selected_gate_tile =
++          gate_scale_groups == 1 ? perchannel_gate_tile : 64;
++      encoder->setComputePipelineState(selected_gate_pipeline);
++      encoder->setArgumentTable(arguments[6].get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(9216 / selected_gate_tile, M / 64, 1),
++          MTL::Size(
++              selected_gate_pipeline->threadExecutionWidth() *
++                  (gate_scale_groups == 1 ? perchannel_gate_simdgroups : 4),
++              1,
++              1));
++      timestamp();
++      if (fuse_swiglu) {
++        // Preserve the nine-stage profiler layout; this zero-length slot is
++        // the removed standalone SwiGLU dispatch.
++        timestamp();
++        barrier();
++      } else {
++        barrier();
++        encoder->setComputePipelineState(swiglu_pipeline);
++        encoder->setArgumentTable(arguments[7].get());
++        encoder->dispatchThreadgroups(
++            MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++        timestamp();
++        barrier();
++      }
++    } else {
++      encoder->setComputePipelineState(gate_pipeline);
++      encoder->setArgumentTable(arguments[6].get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(4608 / 64, M / 64, 1),
++          MTL::Size(gate_pipeline->threadExecutionWidth() * 4, 1, 1));
++      timestamp();
++      barrier();
++    }
++    encoder->setComputePipelineState(down_pipeline);
++    encoder->setArgumentTable(arguments[8].get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(1024 / down_tile, M / 64, 1),
++        MTL::Size(
++            down_pipeline->threadExecutionWidth() * down_simdgroups, 1, 1));
++    timestamp();
++    if (layer != layer_count - 1) barrier();
++  }
++  if (has_final_norm) {
++    barrier();
++    encoder->setComputePipelineState(norm_pipeline);
++    encoder->setArgumentTable(binding.final_norm_arguments.get());
++    encoder->dispatchThreadgroups(
++        MTL::Size(M, 1, 1), MTL::Size(256, 1, 1));
++    if (pooled_output) {
++      barrier();
++      encoder->setComputePipelineState(pooled_pipeline);
++      encoder->setArgumentTable(binding.pooled_arguments.get());
++      encoder->dispatchThreadgroups(
++          MTL::Size(M / 64, 1, 1), MTL::Size(256, 1, 1));
++    }
++  }
++  encoder->endEncoding();
++  command_buffer->endCommandBuffer();
++
++  auto& context = metal4_context(mtl_device);
++  submission->event = context.event;
++  submission->producer_value = context.next_event_value();
++  submission->consumer_value = submission->producer_value + 1;
++  auto& mlx_encoder = metal::get_command_encoder(stream);
++  mlx_encoder.end_encoding();
++  auto* mlx_command_buffer = mlx_encoder.get_command_buffer();
++  mlx_command_buffer->encodeSignalEvent(
++      submission->event.get(), submission->producer_value);
++  context.queue->wait(submission->event.get(), submission->producer_value);
++  auto options = NS::TransferPtr(MTL4::CommitOptions::alloc()->init());
++  options->addFeedbackHandler(
++      [submission](MTL4::CommitFeedback* feedback) {
++        if (auto* error = feedback->error()) {
++          fprintf(
++              stderr,
++              "[metal4_int4_region3] submission failed: %s\n",
++              error->localizedDescription()->utf8String());
++          submission->event->setSignaledValue(submission->consumer_value);
++        }
++        if (submission->counter_heap) {
++          auto* data = submission->counter_heap->resolveCounterRange(
++              NS::Range::Make(0, submission->counter_heap->count()));
++          auto* entries = reinterpret_cast<const MTL4::TimestampHeapEntry*>(
++              CFDataGetBytePtr(reinterpret_cast<CFDataRef>(data)));
++          std::array<uint64_t, 9> stage_ticks{};
++          for (int layer = 0; layer < submission->layer_count; ++layer) {
++            for (int stage = 0; stage < submission->stage_count; ++stage) {
++              int index = layer * submission->stage_count + stage + 1;
++              stage_ticks[stage] +=
++                  entries[index].timestamp - entries[index - 1].timestamp;
++            }
++          }
++          fprintf(
++              stderr,
++              "[metal4_int4_region3] gpu_ms=%.6f stage_ticks=",
++              (feedback->GPUEndTime() - feedback->GPUStartTime()) * 1000.0);
++          for (int stage = 0; stage < submission->stage_count; ++stage) {
++            fprintf(
++                stderr,
++                "%s%llu",
++                stage == 0 ? "" : ",",
++                static_cast<unsigned long long>(stage_ticks[stage]));
++          }
++          fprintf(stderr, "\n");
++        }
++        region3_binding_pool().release(std::move(submission->binding));
++      });
++  const MTL4::CommandBuffer* command_buffers[]{command_buffer.get()};
++  context.queue->commit(command_buffers, 1, options.get());
++  context.queue->signalEvent(
++      submission->event.get(), submission->consumer_value);
++  mlx_command_buffer->encodeWait(
++      submission->event.get(), submission->consumer_value);
++}
++
++} // namespace mlx::core
+diff --git a/mlx/fast.cpp b/mlx/fast.cpp
+index 37dcf61..33342f0 100644
+--- a/mlx/fast.cpp
++++ b/mlx/fast.cpp
+@@ -119,6 +119,345 @@ array quantized_matmul_residual(
+       std::move(inputs));
+ }
+ 
++array metal4_int4_swiglu(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  if (s.device != Device::gpu) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] requires an Apple GPU stream");
++  }
++  if (x.ndim() < 2 || packed_gate.ndim() != 2 || packed_up.ndim() != 2 ||
++      gate_scales.ndim() != 2 || up_scales.ndim() != 2) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] expected a matrix activation and rank-2 payloads");
++  }
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  int N = packed_gate.shape(1) * 2;
++  if (x.dtype() != bfloat16 || packed_gate.dtype() != uint8 ||
++      packed_up.dtype() != uint8 || gate_scales.dtype() != float16 ||
++      up_scales.dtype() != float16 || K != 1024 || M != 64 || N != 4608 ||
++      packed_gate.shape(0) != K ||
++      packed_up.shape() != packed_gate.shape() || gate_scales.shape(0) != K / 128 ||
++      gate_scales.shape(1) != N || up_scales.shape() != gate_scales.shape()) {
++    throw std::invalid_argument(
++        "[metal4_int4_swiglu] requires BF16 64x1024 activations, "
++        "Kx2304 uint8 packed weights, and 8x4608 FP16 scales");
++  }
++
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_swiglu] Metal 4 MPP fallback is intentionally unavailable");
++  };
++  auto shape = x.shape();
++  shape.back() = N;
++  std::vector<array> inputs{
++      x, packed_gate, gate_scales, packed_up, up_scales};
++  return array(
++      std::move(shape),
++      bfloat16,
++      std::make_shared<Metal4Int4SwiGLU>(s, unavailable),
++      std::move(inputs));
++}
++
++array metal4_int4_ffn(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    const array& residual,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  if (s.device != Device::gpu || x.ndim() < 2 || residual.shape() != x.shape() ||
++      x.dtype() != bfloat16 || residual.dtype() != bfloat16 ||
++      packed_gate.ndim() != 2 || packed_up.ndim() != 2 ||
++      packed_gate.dtype() != uint8 || packed_up.dtype() != uint8 ||
++      gate_scales.dtype() != float16 || up_scales.dtype() != float16 ||
++      down_transposed.dtype() != bfloat16 || down_transposed.ndim() != 2) {
++    throw std::invalid_argument(
++        "[metal4_int4_ffn] incompatible device, ranks, or dtypes");
++  }
++  int K = x.shape(-1);
++  int M = x.size() / K;
++  constexpr int hidden = 4608;
++  if (M != 64 || K != 1024 || packed_gate.shape(0) != K ||
++      packed_gate.shape(1) * 2 != hidden ||
++      packed_up.shape() != packed_gate.shape() || gate_scales.shape(0) != 8 ||
++      gate_scales.shape(1) != hidden || up_scales.shape() != gate_scales.shape() ||
++      down_transposed.shape(0) != hidden || down_transposed.shape(1) != K) {
++    throw std::invalid_argument(
++        "[metal4_int4_ffn] requires the M=64 LFM2.5 350M FFN geometry");
++  }
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_ffn] Metal 4 MPP fallback is intentionally unavailable");
++  };
++  std::vector<array> inputs{
++      x,
++      packed_gate,
++      gate_scales,
++      packed_up,
++      up_scales,
++      down_transposed,
++      residual};
++  return array(
++      residual.shape(),
++      bfloat16,
++      std::make_shared<Metal4Int4FFN>(s, unavailable),
++      std::move(inputs));
++}
++
++array metal4_int4_attention_layer(
++    const array& hidden,
++    const array& key_mask,
++    const array& operator_norm,
++    const array& qkv_weight,
++    const array& q_norm,
++    const array& k_norm,
++    const array& out_weight,
++    const array& ffn_norm,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    StreamOrDevice s_) {
++  auto s = to_stream(s_);
++  auto bf16_matrix = [](const array& value, int rows, int columns) {
++    return value.dtype() == bfloat16 && value.ndim() == 2 &&
++        value.shape(0) == rows && value.shape(1) == columns;
++  };
++  auto bf16_vector = [](const array& value, int size) {
++    return value.dtype() == bfloat16 && value.ndim() == 1 &&
++        value.shape(0) == size;
++  };
++  int M = hidden.size() / 1024;
++  if (s.device != Device::gpu || hidden.dtype() != bfloat16 ||
++      M < 64 || M > 256 || M % 64 || hidden.shape(-1) != 1024 ||
++      key_mask.dtype() != bool_ || key_mask.size() != M ||
++      !bf16_vector(operator_norm, 1024) ||
++      !bf16_matrix(qkv_weight, 1024, 2048) ||
++      !bf16_vector(q_norm, 64) || !bf16_vector(k_norm, 64) ||
++      !bf16_matrix(out_weight, 1024, 1024) ||
++      !bf16_vector(ffn_norm, 1024) ||
++      packed_gate.dtype() != uint8 || packed_gate.shape() != Shape{1024, 2304} ||
++      packed_up.dtype() != uint8 || packed_up.shape() != packed_gate.shape() ||
++      gate_scales.dtype() != float16 || gate_scales.shape() != Shape{8, 4608} ||
++      up_scales.dtype() != float16 || up_scales.shape() != gate_scales.shape() ||
++      !bf16_matrix(down_transposed, 4608, 1024)) {
++    throw std::invalid_argument(
++        "[metal4_int4_attention_layer] incompatible B=1..4,L=64 layer-10 payload");
++  }
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_attention_layer] fallback is intentionally unavailable");
++  };
++  std::vector<array> inputs{
++      hidden,
++      key_mask,
++      operator_norm,
++      qkv_weight,
++      q_norm,
++      k_norm,
++      out_weight,
++      ffn_norm,
++      packed_gate,
++      gate_scales,
++      packed_up,
++      up_scales,
++      down_transposed};
++  return array(
++      hidden.shape(),
++      bfloat16,
++      std::make_shared<Metal4Int4AttentionLayer>(s, unavailable),
++      std::move(inputs));
++}
++
++static array metal4_int4_region3_impl(
++    const array& values,
++    const array& key_mask,
++    const array* embedding_weight,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s_,
++    bool pooled,
++    bool token_input) {
++  auto s = to_stream(s_);
++  auto bf16_matrix = [](const array& value, int rows, int columns) {
++    return value.dtype() == bfloat16 && value.ndim() == 2 &&
++        value.shape(0) == rows && value.shape(1) == columns;
++  };
++  auto bf16_vector = [](const array& value, int size) {
++    return value.dtype() == bfloat16 && value.ndim() == 1 &&
++        value.shape(0) == size;
++  };
++  bool has_final_norm =
++      layer_weights.size() == 177 || layer_weights.size() == 209;
++  bool operator_int4 =
++      layer_weights.size() == 208 || layer_weights.size() == 209;
++  int layer_stride = operator_int4 ? 13 : 11;
++  int layer_count = static_cast<int>(
++      (layer_weights.size() - (has_final_norm ? 1 : 0)) / layer_stride);
++  bool valid_values = token_input
++      ? (values.dtype() == int32 && values.ndim() == 2 &&
++         values.shape(0) >= 1 && values.shape(0) <= 4 &&
++         values.shape(1) == 64 && embedding_weight != nullptr &&
++         embedding_weight->dtype() == bfloat16 &&
++         embedding_weight->ndim() == 2 && embedding_weight->shape(1) == 1024)
++      : (values.dtype() == bfloat16 && values.ndim() == 3 &&
++         values.shape(0) >= 1 && values.shape(0) <= 4 &&
++         values.shape(1) == 64 && values.shape(2) == 1024 &&
++         embedding_weight == nullptr);
++  bool valid = s.device == Device::gpu && valid_values &&
++      key_mask.dtype() == bool_ && key_mask.size() == values.shape(0) * 64 &&
++      (layer_weights.size() == 33 || layer_weights.size() == 176 ||
++       layer_weights.size() == 177 || layer_weights.size() == 208 ||
++       layer_weights.size() == 209);
++  valid = valid && (!pooled || (layer_count == 16 && has_final_norm));
++  if (valid) {
++    constexpr std::array<bool, 16> full_convolution{
++        true, true, false, true, true, false, true, true,
++        false, true, false, true, false, true, false, true};
++    auto convolution = [&](int layer) {
++      return layer_count == 3 ? layer == 1 : full_convolution[layer];
++    };
++    for (int layer = 0; layer < layer_count; ++layer) {
++      int base = layer * layer_stride;
++      int projection_width = convolution(layer) ? 3072 : 2048;
++      bool combined_ffn = layer_count == 16;
++      valid = valid && bf16_vector(layer_weights[base], 1024);
++      if (operator_int4) {
++        valid = valid &&
++            layer_weights[base + 1].dtype() == uint8 &&
++            layer_weights[base + 1].shape() ==
++                Shape{1024, projection_width / 2} &&
++            layer_weights[base + 2].dtype() == float16 &&
++            layer_weights[base + 2].shape() == Shape{1, projection_width} &&
++            layer_weights[base + 5].dtype() == uint8 &&
++            layer_weights[base + 5].shape() == Shape{1024, 512} &&
++            layer_weights[base + 6].dtype() == float16 &&
++            layer_weights[base + 6].shape() == Shape{1, 1024} &&
++            bf16_vector(layer_weights[base + 7], 1024) &&
++            layer_weights[base + 8].dtype() == uint8 &&
++            layer_weights[base + 8].shape() ==
++                (combined_ffn ? Shape{1024, 4608} : Shape{1024, 2304}) &&
++            layer_weights[base + 9].dtype() == float16 &&
++            (combined_ffn
++                 ? (layer_weights[base + 9].shape() == Shape{8, 9216} ||
++                    layer_weights[base + 9].shape() == Shape{4, 9216} ||
++                    layer_weights[base + 9].shape() == Shape{1, 9216})
++                 : layer_weights[base + 9].shape() == Shape{8, 4608}) &&
++            layer_weights[base + 10].dtype() == uint8 &&
++            layer_weights[base + 10].shape() == Shape{1024, 2304} &&
++            layer_weights[base + 11].dtype() == float16 &&
++            (combined_ffn
++                 ? (layer_weights[base + 11].shape() == Shape{8, 4608} ||
++                    layer_weights[base + 11].shape() == Shape{4, 4608} ||
++                    layer_weights[base + 11].shape() == Shape{1, 4608})
++                 : layer_weights[base + 11].shape() == Shape{8, 4608}) &&
++            bf16_matrix(layer_weights[base + 12], 4608, 1024);
++      } else {
++        valid = valid &&
++            bf16_matrix(layer_weights[base + 1], 1024, projection_width) &&
++            bf16_matrix(layer_weights[base + 4], 1024, 1024) &&
++            bf16_vector(layer_weights[base + 5], 1024) &&
++            layer_weights[base + 6].dtype() == uint8 &&
++            layer_weights[base + 6].shape() ==
++                (combined_ffn ? Shape{1024, 4608} : Shape{1024, 2304}) &&
++            layer_weights[base + 7].dtype() == float16 &&
++            (combined_ffn
++                 ? (layer_weights[base + 7].shape() == Shape{8, 9216} ||
++                    layer_weights[base + 7].shape() == Shape{4, 9216} ||
++                    layer_weights[base + 7].shape() == Shape{1, 9216})
++                 : layer_weights[base + 7].shape() == Shape{8, 4608}) &&
++            layer_weights[base + 8].dtype() == uint8 &&
++            layer_weights[base + 8].shape() == Shape{1024, 2304} &&
++            layer_weights[base + 9].dtype() == float16 &&
++            (combined_ffn
++                 ? (layer_weights[base + 9].shape() == Shape{8, 4608} ||
++                    layer_weights[base + 9].shape() == Shape{4, 4608} ||
++                    layer_weights[base + 9].shape() == Shape{1, 4608})
++                 : layer_weights[base + 9].shape() == Shape{8, 4608}) &&
++            bf16_matrix(layer_weights[base + 10], 4608, 1024);
++      }
++      int auxiliary_1 = operator_int4 ? 3 : 2;
++      int auxiliary_2 = operator_int4 ? 4 : 3;
++      if (convolution(layer)) {
++        valid = valid && layer_weights[base + auxiliary_1].dtype() == bfloat16 &&
++            layer_weights[base + auxiliary_1].shape() == Shape{1024, 3, 1} &&
++            layer_weights[base + auxiliary_2].dtype() == bfloat16 &&
++            layer_weights[base + auxiliary_2].shape() == Shape{1024, 3, 1};
++      } else {
++        valid = valid && bf16_vector(layer_weights[base + auxiliary_1], 64) &&
++            bf16_vector(layer_weights[base + auxiliary_2], 64);
++      }
++    }
++    if (has_final_norm) {
++      valid = valid && bf16_vector(layer_weights[layer_count * layer_stride], 1024);
++    }
++  }
++  if (!valid) {
++    throw std::invalid_argument(
++        "[metal4_int4_region3] incompatible 3-layer or 16-layer payload");
++  }
++  auto unavailable = [](const std::vector<array>&) -> std::vector<array> {
++    throw std::runtime_error(
++        "[metal4_int4_region3] fallback is intentionally unavailable");
++  };
++  std::vector<array> inputs;
++  inputs.reserve(2 + (token_input ? 1 : 0) + layer_weights.size());
++  inputs.push_back(values);
++  inputs.push_back(key_mask);
++  if (token_input) inputs.push_back(*embedding_weight);
++  inputs.insert(inputs.end(), layer_weights.begin(), layer_weights.end());
++  Shape output_shape = pooled ? Shape{values.shape(0), 1024} : values.shape();
++  return array(
++      std::move(output_shape),
++      pooled ? float32 : bfloat16,
++      std::make_shared<Metal4Int4Region3>(s, unavailable, pooled, token_input),
++      std::move(inputs));
++}
++
++array metal4_int4_region3(
++    const array& hidden,
++    const array& key_mask,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s_) {
++  return metal4_int4_region3_impl(
++      hidden, key_mask, nullptr, layer_weights, s_, false, false);
++}
++
++array metal4_int4_encoder_pooled(
++    const array& hidden,
++    const array& key_mask,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s_) {
++  return metal4_int4_region3_impl(
++      hidden, key_mask, nullptr, layer_weights, s_, true, false);
++}
++
++array metal4_int4_encoder_tokens(
++    const array& input_ids,
++    const array& key_mask,
++    const array& embedding_weight,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s_) {
++  return metal4_int4_region3_impl(
++      input_ids,
++      key_mask,
++      &embedding_weight,
++      layer_weights,
++      s_,
++      true,
++      true);
++}
++
+ std::vector<array> Custom::vjp(
+     const std::vector<array>& primals,
+     const std::vector<array>& cotangents,
+@@ -1077,4 +1416,21 @@ bool QuantizedMatmulResidual::is_equivalent(const Primitive& other) const {
+       mode_ == value.mode_;
+ }
+ 
++bool Metal4Int4SwiGLU::is_equivalent(const Primitive&) const {
++  return true;
++}
++
++bool Metal4Int4FFN::is_equivalent(const Primitive&) const {
++  return true;
++}
++
++bool Metal4Int4AttentionLayer::is_equivalent(const Primitive&) const {
++  return true;
++}
++
++bool Metal4Int4Region3::is_equivalent(const Primitive& other) const {
++  const auto& value = static_cast<const Metal4Int4Region3&>(other);
++  return pooled_ == value.pooled_ && token_input_ == value.token_input_;
++}
++
+ } // namespace mlx::core::fast
+diff --git a/mlx/fast.h b/mlx/fast.h
+index 6a755f0..c4e9f70 100644
+--- a/mlx/fast.h
++++ b/mlx/fast.h
+@@ -79,6 +79,66 @@ MLX_API array quantized_matmul_residual(
+     const std::string& mode,
+     StreamOrDevice s = {});
+ 
++MLX_API array metal4_int4_swiglu(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    StreamOrDevice s = {});
++
++MLX_API array metal4_int4_ffn(
++    const array& x,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    const array& residual,
++    StreamOrDevice s = {});
++
++MLX_API array metal4_int4_attention_layer(
++    const array& hidden,
++    const array& key_mask,
++    const array& operator_norm,
++    const array& qkv_weight,
++    const array& q_norm,
++    const array& k_norm,
++    const array& out_weight,
++    const array& ffn_norm,
++    const array& packed_gate,
++    const array& gate_scales,
++    const array& packed_up,
++    const array& up_scales,
++    const array& down_transposed,
++    StreamOrDevice s = {});
++
++// Execute the fixed LFM2.5 encoder span 10..12 (attention, convolution,
++// attention) in one Metal 4 command buffer. Each layer contributes eleven
++// entries to layer_weights; see the Python wrapper for the stable ordering.
++MLX_API array metal4_int4_region3(
++    const array& hidden,
++    const array& key_mask,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s = {});
++
++// Execute the complete 16-layer region and return masked-mean-pooled,
++// L2-normalized FP32 embeddings without materializing the final hidden state.
++MLX_API array metal4_int4_encoder_pooled(
++    const array& hidden,
++    const array& key_mask,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s = {});
++
++// Execute the complete pooled encoder directly from Bx64 INT32 token IDs,
++// gathering BF16 embeddings inside the same Metal 4 command buffer.
++MLX_API array metal4_int4_encoder_tokens(
++    const array& input_ids,
++    const array& key_mask,
++    const array& embedding_weight,
++    const std::vector<array>& layer_weights,
++    StreamOrDevice s = {});
++
+ using TemplateArg = std::variant<int, bool, Dtype>;
+ using ScalarArg = std::variant<bool, int, float>;
+ 
+diff --git a/mlx/fast_primitives.h b/mlx/fast_primitives.h
+index 6b54c21..f3230c4 100644
+--- a/mlx/fast_primitives.h
++++ b/mlx/fast_primitives.h
+@@ -537,4 +537,100 @@ class QuantizedMatmulResidual : public Custom {
+   QuantizationMode mode_;
+ };
+ 
++class Metal4Int4SwiGLU : public Custom {
++ public:
++  Metal4Int4SwiGLU(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4SwiGLU requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4SwiGLU)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
++class Metal4Int4FFN : public Custom {
++ public:
++  Metal4Int4FFN(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4FFN requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4FFN)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
++class Metal4Int4AttentionLayer : public Custom {
++ public:
++  Metal4Int4AttentionLayer(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback)
++      : Custom(stream, std::move(fallback)) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4AttentionLayer requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4AttentionLayer)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(nullptr);
++  }
++};
++
++class Metal4Int4Region3 : public Custom {
++ public:
++  Metal4Int4Region3(
++      Stream stream,
++      std::function<std::vector<array>(std::vector<array>)> fallback,
++      bool pooled = false,
++      bool token_input = false)
++      : Custom(stream, std::move(fallback)),
++        pooled_(pooled),
++        token_input_(token_input) {}
++
++  void eval_cpu(const std::vector<array>&, std::vector<array>&) override {
++    throw std::runtime_error(
++        "Metal4Int4Region3 requires macOS 26.4 and an Apple GPU.");
++  }
++  void eval_gpu(const std::vector<array>& inputs, std::vector<array>& outputs)
++      override;
++
++  DEFINE_NAME(Metal4Int4Region3)
++  bool is_equivalent(const Primitive& other) const override;
++  DEFINE_INPUT_OUTPUT_SHAPE()
++  auto state() const {
++    return std::make_tuple(pooled_, token_input_);
++  }
++
++ private:
++  bool pooled_;
++  bool token_input_;
++};
++
+ } // namespace mlx::core::fast
+diff --git a/python/src/fast.cpp b/python/src/fast.cpp
+index 1cd2143..fb03b47 100644
+--- a/python/src/fast.cpp
++++ b/python/src/fast.cpp
+@@ -363,6 +363,109 @@ void init_fast(nb::module_& parent_module) {
+       nb::kw_only(),
+       "stream"_a = nb::none());
+ 
++  m.def(
++      "metal4_int4_swiglu",
++      &mx::fast::metal4_int4_swiglu,
++      "x"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the M4-tuned Metal 4 MPP BF16 x signed-INT4 group-128
++        gate/up projection and fused SwiGLU path.
++
++        This experimental path accepts flattened row count 64 only. Larger or
++        differently shaped inputs must use the dense BF16 fallback.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_ffn",
++      &mx::fast::metal4_int4_ffn,
++      "x"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      "down_transposed"_a,
++      "residual"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the complete M=64 LFM2.5 350M feed-forward block in one Metal
++        4 submission: calibrated signed INT4 gate/up, fused SwiGLU, BF16 down
++        projection, and residual addition.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_attention_layer",
++      &mx::fast::metal4_int4_attention_layer,
++      "hidden"_a,
++      "key_mask"_a,
++      "operator_norm"_a,
++      "qkv_weight"_a,
++      "q_norm"_a,
++      "k_norm"_a,
++      "out_weight"_a,
++      "ffn_norm"_a,
++      "packed_gate"_a,
++      "gate_scales"_a,
++      "packed_up"_a,
++      "up_scales"_a,
++      "down_transposed"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the fixed B=1..4,L=64 LFM2.5 layer-10 attention and calibrated FFN
++        region in one experimental Metal 4 submission.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_region3",
++      &mx::fast::metal4_int4_region3,
++      "hidden"_a,
++      "key_mask"_a,
++      "layer_weights"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute LFM2.5 encoder layers 10 through 12 (attention, centered
++        short convolution, attention) and their calibrated FFNs in one Metal
++        4 command buffer. Both the three-layer and full-encoder forms accept
++        B=1..4,L=64.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_encoder_pooled",
++      &mx::fast::metal4_int4_encoder_pooled,
++      "hidden"_a,
++      "key_mask"_a,
++      "layer_weights"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the complete B=1..4,L=64 LFM2.5 encoder, final RMSNorm,
++        masked mean pooling, and L2 normalization in one Metal 4 command
++        buffer and return Bx1024 FP32 embeddings.
++      )pbdoc");
++
++  m.def(
++      "metal4_int4_encoder_tokens",
++      &mx::fast::metal4_int4_encoder_tokens,
++      "input_ids"_a,
++      "key_mask"_a,
++      "embedding_weight"_a,
++      "layer_weights"_a,
++      nb::kw_only(),
++      "stream"_a = nb::none(),
++      R"pbdoc(
++        Execute the complete B=1..4,L=64 LFM2.5 encoder directly from INT32
++        token IDs. The BF16 embedding gather, encoder, final RMSNorm, masked
++        mean pooling, and L2 normalization share one Metal 4 command buffer.
++      )pbdoc");
++
+   m.def(
+       "metal_kernel",
+       [](const std::string& name,

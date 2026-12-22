@@ -5,6 +5,9 @@ bounded eight-row run completed on an NVIDIA RTX A6000 with PyTorch 2.13.0+cu130
 Prime Intellect compute charge was $0.05 and the pod was terminated after the receipts
 were copied back to the authoritative machine.
 
+This is a historical receipt only. CUDA 13 is prohibited for all new runs; the
+current shared lock is CUDA 12.6 and must retain `sm_60` for P100 compatibility.
+
 The run used the pinned Apache-2.0 teachers from `DISTILLATION.md` and produced:
 
 - a float32 8 x 8 Qwen similarity-logit matrix with finite values from 6.4389 to 15.5053;

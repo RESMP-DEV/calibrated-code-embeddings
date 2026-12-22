@@ -1,0 +1,103 @@
+diff --git a/mlx/backend/metal/matmul.cpp b/mlx/backend/metal/matmul.cpp
+index 87d2bf5..560fef4 100644
+--- a/mlx/backend/metal/matmul.cpp
++++ b/mlx/backend/metal/matmul.cpp
+@@ -372,6 +372,98 @@ void steel_matmul_regular_axpby(
+   char devc = d.get_architecture().back();
+   GEMM_TPARAM_MACRO(devc)
+ 
++  // Experimental shape sweeps for the calibrated LFM2.5 dense-weight cache.
++  // These remain opt-in so the stock MLX scheduler is the zero-env control.
++  bm = env::get_var("MLX_GEMM_BM", bm);
++  bn = env::get_var("MLX_GEMM_BN", bn);
++  bk = env::get_var("MLX_GEMM_BK", bk);
++  wm = env::get_var("MLX_GEMM_WM", wm);
++  wn = env::get_var("MLX_GEMM_WN", wn);
++  if (env::get_var("MLX_GEMM_SHAPE_POLICY", "") == "lfm25_350m_dense" &&
++      !transpose_a && transpose_b && a.dtype() == bfloat16 && K == 1024) {
++    // Only retain exact geometries whose round-robin isolated sweeps beat the
++    // stock applegpu_g16s tile materially and bit-exactly.
++    if (M == 128 && (N == 512 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 128 && N == 4608) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 256 && (N == 3072 || N == 4608)) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 384 && N == 4608) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 384 && N == 1024) {
++      bm = 64;
++      bn = 64;
++      bk = 16;
++      wm = 1;
++      wn = 2;
++    } else if (M == 384 && N == 3072) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 512 && (N == 3072 || N == 4608)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 768 && (N == 512 || N == 1024)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 768 && N == 3072) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    } else if (M == 1024 && (N == 1024 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 1536) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 2048 && (N == 512 || N == 1024 || N == 3072)) {
++      bm = 64;
++      bn = 32;
++      bk = 32;
++      wm = 2;
++      wn = 2;
++    } else if (M == 3072 && N == 1024) {
++      bm = 64;
++      bn = 32;
++      bk = 16;
++      wm = 2;
++      wn = 2;
++    }
++  }
++
+   // Prepare kernel name
+   std::ostringstream kname;
+ 

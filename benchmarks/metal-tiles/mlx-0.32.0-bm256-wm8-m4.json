@@ -1,0 +1,1815 @@
+{
+  "schema_version": 1,
+  "runtime": {
+    "mlx_version": "0.32.0",
+    "mlx_core_path": "/private/tmp/mlx-metal-probe.OZZvE0/python/mlx/core.cpython-313-darwin.so",
+    "mlx_core_sha256": "246cb71d22c88ad8cffcd89381269f27265b843df03ee8aa68924dee4f60d791",
+    "device": "Device(gpu, 0)",
+    "device_info": {
+      "device_name": "Apple M4 Max",
+      "max_recommended_working_set_size": 115448725504,
+      "memory_size": 137438953472,
+      "architecture": "applegpu_g16s",
+      "max_buffer_length": 86586540032,
+      "resource_limit": 499000
+    },
+    "platform": "macOS-26.6-arm64-arm-64bit-Mach-O"
+  },
+  "configuration": {
+    "bf16": "artifacts/LFM2.5-Encoder-230M-Code-BF16",
+    "quantized": "artifacts/LFM2.5-Encoder-230M-Code-Dynamic-MXFP4-MXFP8",
+    "warmups": 3,
+    "trials": 7
+  },
+  "mlx_peak_memory_bytes": 1744878690,
+  "rows": [
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 128,
+      "variant": "bf16",
+      "median_seconds": 0.00041141698602586985,
+      "samples_seconds": [
+        0.0003527089720591903,
+        0.0003535000141710043,
+        0.00036862504202872515,
+        0.00041141698602586985,
+        0.00043204089161008596,
+        0.0004497090121731162,
+        0.00048749998677521944
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 128,
+      "variant": "quantized",
+      "median_seconds": 0.0003042089520022273,
+      "samples_seconds": [
+        0.00029924989212304354,
+        0.0002998750424012542,
+        0.0003013330278918147,
+        0.0003042089520022273,
+        0.0003391250502318144,
+        0.00035387498792260885,
+        0.0004635830409824848
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 128,
+      "bf16_quantized_cosine": 0.9923708438873291
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 256,
+      "variant": "bf16",
+      "median_seconds": 0.0004382090410217643,
+      "samples_seconds": [
+        0.00033941701985895634,
+        0.00038587499875575304,
+        0.0003945420030504465,
+        0.0004382090410217643,
+        0.0004515410400927067,
+        0.0004532500170171261,
+        0.0004861250054091215
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 256,
+      "variant": "quantized",
+      "median_seconds": 0.0004239159170538187,
+      "samples_seconds": [
+        0.0003209169954061508,
+        0.0003732499899342656,
+        0.00039850000757724047,
+        0.0004239159170538187,
+        0.00042995798867195845,
+        0.00045187503565102816,
+        0.00045262498315423727
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 256,
+      "bf16_quantized_cosine": 0.9924178123474121
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 384,
+      "variant": "bf16",
+      "median_seconds": 0.00044095900375396013,
+      "samples_seconds": [
+        0.00039583409670740366,
+        0.0004100410733371973,
+        0.00041804101783782244,
+        0.00044095900375396013,
+        0.0004612079355865717,
+        0.0005179170984774828,
+        0.0005270839901641011
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 384,
+      "variant": "quantized",
+      "median_seconds": 0.0004194580251350999,
+      "samples_seconds": [
+        0.0003834998933598399,
+        0.0003909169463440776,
+        0.00040191691368818283,
+        0.0004194580251350999,
+        0.0004206669982522726,
+        0.0004301660228520632,
+        0.0004313329700380564
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 384,
+      "bf16_quantized_cosine": 0.9924334287643433
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 512,
+      "variant": "bf16",
+      "median_seconds": 0.00047758303117007017,
+      "samples_seconds": [
+        0.0004670829512178898,
+        0.00046837504487484694,
+        0.00046920799650251865,
+        0.00047758303117007017,
+        0.0004789999220520258,
+        0.0004932499723508954,
+        0.0005056669469922781
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 512,
+      "variant": "quantized",
+      "median_seconds": 0.00046183401718735695,
+      "samples_seconds": [
+        0.00045454094652086496,
+        0.00046008394565433264,
+        0.0004617080558091402,
+        0.00046183401718735695,
+        0.00046725000720471144,
+        0.0004944580141454935,
+        0.0005345419049263
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 512,
+      "bf16_quantized_cosine": 0.9923980832099915
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 1024,
+      "variant": "bf16",
+      "median_seconds": 0.0009960000170394778,
+      "samples_seconds": [
+        0.0008154580136761069,
+        0.0008436249336227775,
+        0.0009073750115931034,
+        0.0009960000170394778,
+        0.0010899580083787441,
+        0.0011093750363215804,
+        0.0013124588876962662
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 1024,
+      "variant": "quantized",
+      "median_seconds": 0.0007491669384762645,
+      "samples_seconds": [
+        0.0007275829557329416,
+        0.0007407499942928553,
+        0.0007475410820916295,
+        0.0007491669384762645,
+        0.0008220410672947764,
+        0.0008606669725850224,
+        0.0010214169742539525
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 1024,
+      "bf16_quantized_cosine": 0.9924113154411316
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 1536,
+      "variant": "bf16",
+      "median_seconds": 0.0009933339897543192,
+      "samples_seconds": [
+        0.0009727920405566692,
+        0.0009815000230446458,
+        0.0009825000306591392,
+        0.0009933339897543192,
+        0.0010262089781463146,
+        0.0010566659038886428,
+        0.0018007089383900166
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 1536,
+      "variant": "quantized",
+      "median_seconds": 0.0012650410644710064,
+      "samples_seconds": [
+        0.0010427910601720214,
+        0.0010777499992400408,
+        0.0011518329847604036,
+        0.0012650410644710064,
+        0.001312042004428804,
+        0.0013291670475155115,
+        0.001818415941670537
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 1536,
+      "bf16_quantized_cosine": 0.9923478960990906
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 3072,
+      "variant": "bf16",
+      "median_seconds": 0.001893125008791685,
+      "samples_seconds": [
+        0.0017454170156270266,
+        0.001759749953635037,
+        0.001831916975788772,
+        0.001893125008791685,
+        0.0018985419301316142,
+        0.0019467090023681521,
+        0.0019987080013379455
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 3072,
+      "variant": "quantized",
+      "median_seconds": 0.002073707990348339,
+      "samples_seconds": [
+        0.001997541985474527,
+        0.002018249942921102,
+        0.0020337499445304275,
+        0.002073707990348339,
+        0.0020955830113962293,
+        0.0021001669811084867,
+        0.0021582080516964197
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 3072,
+      "bf16_quantized_cosine": 0.9921391010284424
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 6144,
+      "variant": "bf16",
+      "median_seconds": 0.0038455420872196555,
+      "samples_seconds": [
+        0.003532125032506883,
+        0.003602250013500452,
+        0.003822124912403524,
+        0.0038455420872196555,
+        0.003861334058456123,
+        0.00386683305259794,
+        0.004010166972875595
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w1",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 2560,
+      "rows": 6144,
+      "variant": "quantized",
+      "median_seconds": 0.004367792047560215,
+      "samples_seconds": [
+        0.0041534589836373925,
+        0.004165624966844916,
+        0.004254333907738328,
+        0.004367792047560215,
+        0.004754125024192035,
+        0.004770125029608607,
+        0.004807709017768502
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w1",
+      "rows": 6144,
+      "bf16_quantized_cosine": 0.9913503527641296
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 128,
+      "variant": "bf16",
+      "median_seconds": 0.00036633305717259645,
+      "samples_seconds": [
+        0.00031716597732156515,
+        0.0003220830112695694,
+        0.0003534170100465417,
+        0.00036633305717259645,
+        0.00042095803655683994,
+        0.0004434579750522971,
+        0.0005018749507144094
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 128,
+      "variant": "quantized",
+      "median_seconds": 0.0003036250127479434,
+      "samples_seconds": [
+        0.00028716702945530415,
+        0.0003010840155184269,
+        0.0003029590006917715,
+        0.0003036250127479434,
+        0.0003187499241903424,
+        0.0003329579485580325,
+        0.0003757079830393195
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 128,
+      "bf16_quantized_cosine": 0.9920910000801086
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 256,
+      "variant": "bf16",
+      "median_seconds": 0.00042920804116874933,
+      "samples_seconds": [
+        0.00037287489976733923,
+        0.0003854590468108654,
+        0.00041099998634308577,
+        0.00042920804116874933,
+        0.00043287500739097595,
+        0.00044599990360438824,
+        0.0005190420197322965
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 256,
+      "variant": "quantized",
+      "median_seconds": 0.0004029578994959593,
+      "samples_seconds": [
+        0.00038287497591227293,
+        0.0004010830307379365,
+        0.00040241703391075134,
+        0.0004029578994959593,
+        0.0004777909489348531,
+        0.000504166935570538,
+        0.0006489999359473586
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 256,
+      "bf16_quantized_cosine": 0.9919955730438232
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 384,
+      "variant": "bf16",
+      "median_seconds": 0.000536833074875176,
+      "samples_seconds": [
+        0.0004823750350624323,
+        0.0004942090017721057,
+        0.0005134999519214034,
+        0.000536833074875176,
+        0.0005576669936999679,
+        0.000591833028011024,
+        0.0006405420135706663
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 384,
+      "variant": "quantized",
+      "median_seconds": 0.0005193749675527215,
+      "samples_seconds": [
+        0.0004998329095542431,
+        0.0005049160681664944,
+        0.0005155410617589951,
+        0.0005193749675527215,
+        0.0005302500212565064,
+        0.0005738339386880398,
+        0.0005810840521007776
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 384,
+      "bf16_quantized_cosine": 0.9919910430908203
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 512,
+      "variant": "bf16",
+      "median_seconds": 0.0005939999828115106,
+      "samples_seconds": [
+        0.0005539170233532786,
+        0.0005651660030707717,
+        0.0005892080953344703,
+        0.0005939999828115106,
+        0.0005958329420536757,
+        0.0006948750233277678,
+        0.0007053749868646264
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 512,
+      "variant": "quantized",
+      "median_seconds": 0.000624750042334199,
+      "samples_seconds": [
+        0.0005554580129683018,
+        0.0005943749565631151,
+        0.0006224160315468907,
+        0.000624750042334199,
+        0.0006482909666374326,
+        0.0006567909149453044,
+        0.0006790419574826956
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 512,
+      "bf16_quantized_cosine": 0.9919918179512024
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 1024,
+      "variant": "bf16",
+      "median_seconds": 0.0010004170471802354,
+      "samples_seconds": [
+        0.0008993750670924783,
+        0.0009430410573258996,
+        0.0009876249823719263,
+        0.0010004170471802354,
+        0.0010055419988930225,
+        0.0010181249817833304,
+        0.001294041983783245
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 1024,
+      "variant": "quantized",
+      "median_seconds": 0.0010263751028105617,
+      "samples_seconds": [
+        0.0009449999779462814,
+        0.0009593750583007932,
+        0.0009954579873010516,
+        0.0010263751028105617,
+        0.0010696250246837735,
+        0.001075125066563487,
+        0.0011610409710556269
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 1024,
+      "bf16_quantized_cosine": 0.9920241236686707
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 1536,
+      "variant": "bf16",
+      "median_seconds": 0.0014768330147489905,
+      "samples_seconds": [
+        0.0013299580896273255,
+        0.0013746250187978148,
+        0.0014081249246373773,
+        0.0014768330147489905,
+        0.0015460000140592456,
+        0.001595458947122097,
+        0.002143541001714766
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 1536,
+      "variant": "quantized",
+      "median_seconds": 0.0017374169547110796,
+      "samples_seconds": [
+        0.0014168750494718552,
+        0.001469333074055612,
+        0.001509708003140986,
+        0.0017374169547110796,
+        0.0022026669466868043,
+        0.0022067499812692404,
+        0.0025998749770224094
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 1536,
+      "bf16_quantized_cosine": 0.9920263886451721
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 3072,
+      "variant": "bf16",
+      "median_seconds": 0.002355540986172855,
+      "samples_seconds": [
+        0.0022224580170586705,
+        0.0022955830208957195,
+        0.0023177909897640347,
+        0.002355540986172855,
+        0.0023827500408515334,
+        0.0024478749837726355,
+        0.0024505839683115482
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 3072,
+      "variant": "quantized",
+      "median_seconds": 0.002609624993056059,
+      "samples_seconds": [
+        0.002519916044548154,
+        0.002584416070021689,
+        0.002587165916338563,
+        0.002609624993056059,
+        0.0026944580022245646,
+        0.002718291012570262,
+        0.002721874974668026
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 3072,
+      "bf16_quantized_cosine": 0.9920242428779602
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 6144,
+      "variant": "bf16",
+      "median_seconds": 0.004540832946076989,
+      "samples_seconds": [
+        0.004130583954975009,
+        0.004289916018024087,
+        0.004322833032347262,
+        0.004540832946076989,
+        0.004613458062522113,
+        0.00473041704390198,
+        0.004909707931801677
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.feed_forward.w2",
+      "quantization_mode": "mxfp4",
+      "input_width": 2560,
+      "output_width": 1024,
+      "rows": 6144,
+      "variant": "quantized",
+      "median_seconds": 0.0055390410125255585,
+      "samples_seconds": [
+        0.0048911250196397305,
+        0.004938666941598058,
+        0.00542158295866102,
+        0.0055390410125255585,
+        0.005556541960686445,
+        0.005646834033541381,
+        0.005760084022767842
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.feed_forward.w2",
+      "rows": 6144,
+      "bf16_quantized_cosine": 0.9918355941772461
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 128,
+      "variant": "bf16",
+      "median_seconds": 0.0004064580425620079,
+      "samples_seconds": [
+        0.0003297500079497695,
+        0.0003462500171735883,
+        0.00038316601421684027,
+        0.0004064580425620079,
+        0.00041979108937084675,
+        0.00043937494046986103,
+        0.0004788750084117055
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 128,
+      "variant": "quantized",
+      "median_seconds": 0.00037649995647370815,
+      "samples_seconds": [
+        0.000320750055834651,
+        0.0003209169954061508,
+        0.0003616670146584511,
+        0.00037649995647370815,
+        0.00038354203570634127,
+        0.0004456250462681055,
+        0.0005396670894697309
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 128,
+      "bf16_quantized_cosine": 0.9925286769866943
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 256,
+      "variant": "bf16",
+      "median_seconds": 0.00044949993025511503,
+      "samples_seconds": [
+        0.0003853340167552233,
+        0.0004112919559702277,
+        0.00041212502401322126,
+        0.00044949993025511503,
+        0.00047733401879668236,
+        0.0004779159789904952,
+        0.0004892080323770642
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 256,
+      "variant": "quantized",
+      "median_seconds": 0.00042529194615781307,
+      "samples_seconds": [
+        0.0003937920555472374,
+        0.0003969169920310378,
+        0.0004182920092716813,
+        0.00042529194615781307,
+        0.0004551250021904707,
+        0.00045658403541892767,
+        0.0004647910827770829
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 256,
+      "bf16_quantized_cosine": 0.9925639033317566
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 384,
+      "variant": "bf16",
+      "median_seconds": 0.0005469170864671469,
+      "samples_seconds": [
+        0.0005255000432953238,
+        0.0005300419870764017,
+        0.0005412499886006117,
+        0.0005469170864671469,
+        0.0005541250575333834,
+        0.0005622080061584711,
+        0.0005889590829610825
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 384,
+      "variant": "quantized",
+      "median_seconds": 0.0005394999170675874,
+      "samples_seconds": [
+        0.0005197500577196479,
+        0.0005231249378994107,
+        0.000528833013959229,
+        0.0005394999170675874,
+        0.000547375064343214,
+        0.0005867499858140945,
+        0.0006455000257119536
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 384,
+      "bf16_quantized_cosine": 0.992550790309906
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 512,
+      "variant": "bf16",
+      "median_seconds": 0.0006259590154513717,
+      "samples_seconds": [
+        0.0005924169672653079,
+        0.0005988340126350522,
+        0.0006245420081540942,
+        0.0006259590154513717,
+        0.0006383329164236784,
+        0.0006400409620255232,
+        0.000643917010165751
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 512,
+      "variant": "quantized",
+      "median_seconds": 0.0006445000180974603,
+      "samples_seconds": [
+        0.0006107919616624713,
+        0.0006169999251142144,
+        0.0006365829613059759,
+        0.0006445000180974603,
+        0.0006475420668721199,
+        0.0006496659480035305,
+        0.000751167070120573
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 512,
+      "bf16_quantized_cosine": 0.9926006197929382
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 1024,
+      "variant": "bf16",
+      "median_seconds": 0.001053375075571239,
+      "samples_seconds": [
+        0.0009992499835789204,
+        0.0010026670061051846,
+        0.001017416943795979,
+        0.001053375075571239,
+        0.001090249978005886,
+        0.0011007919674739242,
+        0.001181792002171278
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 1024,
+      "variant": "quantized",
+      "median_seconds": 0.0011167919728904963,
+      "samples_seconds": [
+        0.0010702920844778419,
+        0.0010758750140666962,
+        0.001079707988537848,
+        0.0011167919728904963,
+        0.0011248330119997263,
+        0.0011255410499870777,
+        0.0012340829707682133
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 1024,
+      "bf16_quantized_cosine": 0.9925215244293213
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 1536,
+      "variant": "bf16",
+      "median_seconds": 0.001480374950915575,
+      "samples_seconds": [
+        0.0013355410192161798,
+        0.001345416996628046,
+        0.0014104590518400073,
+        0.001480374950915575,
+        0.001549583044834435,
+        0.0016567920101806521,
+        0.0017278339946642518
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 1536,
+      "variant": "quantized",
+      "median_seconds": 0.0014790419954806566,
+      "samples_seconds": [
+        0.001434791018255055,
+        0.001468874979764223,
+        0.0014725839719176292,
+        0.0014790419954806566,
+        0.0015550829702988267,
+        0.0016239579999819398,
+        0.0017139998963102698
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 1536,
+      "bf16_quantized_cosine": 0.9925042986869812
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 3072,
+      "variant": "bf16",
+      "median_seconds": 0.0025042080087587237,
+      "samples_seconds": [
+        0.002279957989230752,
+        0.0024052910739555955,
+        0.0024711660807952285,
+        0.0025042080087587237,
+        0.0025299580302089453,
+        0.0025757919065654278,
+        0.0026630409993231297
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 3072,
+      "variant": "quantized",
+      "median_seconds": 0.0028961660573258996,
+      "samples_seconds": [
+        0.002732749911956489,
+        0.002868750016205013,
+        0.002893583965487778,
+        0.0028961660573258996,
+        0.0029426250839605927,
+        0.0029704159824177623,
+        0.0030203330097720027
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 3072,
+      "bf16_quantized_cosine": 0.992289125919342
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 6144,
+      "variant": "bf16",
+      "median_seconds": 0.004610292031429708,
+      "samples_seconds": [
+        0.004387457971461117,
+        0.004562958027236164,
+        0.004586208029650152,
+        0.004610292031429708,
+        0.004776374902576208,
+        0.004881415981799364,
+        0.0048900829860940576
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.in_proj",
+      "quantization_mode": "mxfp4",
+      "input_width": 1024,
+      "output_width": 3072,
+      "rows": 6144,
+      "variant": "quantized",
+      "median_seconds": 0.005642500007525086,
+      "samples_seconds": [
+        0.005388124962337315,
+        0.005604624981060624,
+        0.005615042056888342,
+        0.005642500007525086,
+        0.005656667053699493,
+        0.005686082993634045,
+        0.005767083028331399
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.in_proj",
+      "rows": 6144,
+      "bf16_quantized_cosine": 0.9913609027862549
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 128,
+      "variant": "bf16",
+      "median_seconds": 0.00023354205768555403,
+      "samples_seconds": [
+        0.0002020419342443347,
+        0.00021758303046226501,
+        0.0002185420598834753,
+        0.00023354205768555403,
+        0.0002413749461993575,
+        0.0002683750353753567,
+        0.000336957979016006
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 128,
+      "variant": "quantized",
+      "median_seconds": 0.00021833297796547413,
+      "samples_seconds": [
+        0.00018020800780504942,
+        0.0001995839411392808,
+        0.00020725000649690628,
+        0.00021833297796547413,
+        0.00022191694006323814,
+        0.00028270797338336706,
+        0.00029733299743384123
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 128,
+      "bf16_quantized_cosine": 0.9976145029067993
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 256,
+      "variant": "bf16",
+      "median_seconds": 0.00027629092801362276,
+      "samples_seconds": [
+        0.0002430829918012023,
+        0.0002537909895181656,
+        0.00026237498968839645,
+        0.00027629092801362276,
+        0.00029645906761288643,
+        0.0003488339716568589,
+        0.000351125025190413
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 256,
+      "variant": "quantized",
+      "median_seconds": 0.0002557080006226897,
+      "samples_seconds": [
+        0.00022775004617869854,
+        0.0002459170063957572,
+        0.00024683307856321335,
+        0.0002557080006226897,
+        0.00026658305432647467,
+        0.00030179100576788187,
+        0.0004175420617684722
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 256,
+      "bf16_quantized_cosine": 0.9976359009742737
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 384,
+      "variant": "bf16",
+      "median_seconds": 0.000293124932795763,
+      "samples_seconds": [
+        0.0002649580128490925,
+        0.00027304200921207666,
+        0.0002874999772757292,
+        0.000293124932795763,
+        0.00029608304612338543,
+        0.0003190410789102316,
+        0.0003390420461073518
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 384,
+      "variant": "quantized",
+      "median_seconds": 0.00028304196894168854,
+      "samples_seconds": [
+        0.00024987501092255116,
+        0.00026391702704131603,
+        0.00027437496464699507,
+        0.00028304196894168854,
+        0.0002863750560209155,
+        0.00028912501875311136,
+        0.0004137079231441021
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 384,
+      "bf16_quantized_cosine": 0.997651219367981
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 512,
+      "variant": "bf16",
+      "median_seconds": 0.0003204159438610077,
+      "samples_seconds": [
+        0.0002883330453187227,
+        0.00030229194089770317,
+        0.00031033391132950783,
+        0.0003204159438610077,
+        0.00033033406361937523,
+        0.0003431659424677491,
+        0.0003700000233948231
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 512,
+      "variant": "quantized",
+      "median_seconds": 0.0003082910552620888,
+      "samples_seconds": [
+        0.0002549999626353383,
+        0.0002894160570576787,
+        0.00029633298981934786,
+        0.0003082910552620888,
+        0.0003095410065725446,
+        0.0003111669793725014,
+        0.0003512089606374502
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 512,
+      "bf16_quantized_cosine": 0.9976010322570801
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 1024,
+      "variant": "bf16",
+      "median_seconds": 0.00043495907448232174,
+      "samples_seconds": [
+        0.000421375036239624,
+        0.00042883295100182295,
+        0.00043100002221763134,
+        0.00043495907448232174,
+        0.0004391249967738986,
+        0.0004579169908538461,
+        0.000517292064614594
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 1024,
+      "variant": "quantized",
+      "median_seconds": 0.0004468329716473818,
+      "samples_seconds": [
+        0.000417709001339972,
+        0.00044187495950609446,
+        0.00044641701970249414,
+        0.0004468329716473818,
+        0.0004646669840440154,
+        0.00048575003165751696,
+        0.0007023750804364681
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 1024,
+      "bf16_quantized_cosine": 0.9976208806037903
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 1536,
+      "variant": "bf16",
+      "median_seconds": 0.0005509159527719021,
+      "samples_seconds": [
+        0.0005152090452611446,
+        0.0005302909994497895,
+        0.0005380000220611691,
+        0.0005509159527719021,
+        0.0005539999110624194,
+        0.0006617910694330931,
+        0.0007970839506015182
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 1536,
+      "variant": "quantized",
+      "median_seconds": 0.0005633750697597861,
+      "samples_seconds": [
+        0.0005442500114440918,
+        0.0005452919285744429,
+        0.0005508330650627613,
+        0.0005633750697597861,
+        0.0005677500739693642,
+        0.0005853750044479966,
+        0.0005894579226151109
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 1536,
+      "bf16_quantized_cosine": 0.997623085975647
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 3072,
+      "variant": "bf16",
+      "median_seconds": 0.000913916970603168,
+      "samples_seconds": [
+        0.0008561249123886228,
+        0.0008726660162210464,
+        0.0009006250184029341,
+        0.000913916970603168,
+        0.0009604169754311442,
+        0.0009705410338938236,
+        0.0009880000725388527
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 3072,
+      "variant": "quantized",
+      "median_seconds": 0.000955666066147387,
+      "samples_seconds": [
+        0.0009286249987781048,
+        0.0009405409218743443,
+        0.0009526659268885851,
+        0.000955666066147387,
+        0.0010119590442627668,
+        0.001038332935422659,
+        0.0011410840088501573
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 3072,
+      "bf16_quantized_cosine": 0.9975438117980957
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 6144,
+      "variant": "bf16",
+      "median_seconds": 0.0015617499593645334,
+      "samples_seconds": [
+        0.0015065419720485806,
+        0.001542458077892661,
+        0.0015497920103371143,
+        0.0015617499593645334,
+        0.001574499998241663,
+        0.0015946250641718507,
+        0.0016578750219196081
+      ]
+    },
+    {
+      "scope": "projection",
+      "projection": "layers.0.conv.out_proj",
+      "quantization_mode": "mxfp8",
+      "input_width": 1024,
+      "output_width": 1024,
+      "rows": 6144,
+      "variant": "quantized",
+      "median_seconds": 0.0018215830205008388,
+      "samples_seconds": [
+        0.0016576249618083239,
+        0.0016711670905351639,
+        0.0017604579916223884,
+        0.0018215830205008388,
+        0.00185870798304677,
+        0.0018695839680731297,
+        0.0019834580598399043
+      ]
+    },
+    {
+      "scope": "projection_parity",
+      "projection": "layers.0.conv.out_proj",
+      "rows": 6144,
+      "bf16_quantized_cosine": 0.997345507144928
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "variant": "bf16",
+      "median_seconds": 0.010744125000201166,
+      "samples_seconds": [
+        0.010262583964504302,
+        0.010316874948330224,
+        0.010625208960846066,
+        0.010744125000201166,
+        0.01102716603782028,
+        0.011517875012941658,
+        0.011781124980188906
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "variant": "quantized",
+      "median_seconds": 0.010357124963775277,
+      "samples_seconds": [
+        0.009676374960690737,
+        0.00997291598469019,
+        0.01007587497588247,
+        0.010357124963775277,
+        0.010360041982494295,
+        0.010538458009250462,
+        0.010848209029063582
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 1,
+      "bf16_quantized_cosine": 0.8825938701629639
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "variant": "bf16",
+      "median_seconds": 0.01694520900491625,
+      "samples_seconds": [
+        0.01643700001295656,
+        0.016529374988749623,
+        0.01674937503412366,
+        0.01694520900491625,
+        0.016975666978396475,
+        0.01732225005980581,
+        0.01777595898602158
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "variant": "quantized",
+      "median_seconds": 0.01800737506709993,
+      "samples_seconds": [
+        0.017043457948602736,
+        0.017552665900439024,
+        0.0176881660008803,
+        0.01800737506709993,
+        0.018130374955944717,
+        0.019214707892388105,
+        0.019300458021461964
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 2,
+      "bf16_quantized_cosine": 0.8851178288459778
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "variant": "bf16",
+      "median_seconds": 0.031177084078080952,
+      "samples_seconds": [
+        0.03001149999909103,
+        0.030357709038071334,
+        0.03106283291708678,
+        0.031177084078080952,
+        0.03192824998404831,
+        0.032336957985535264,
+        0.03366391605231911
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "variant": "quantized",
+      "median_seconds": 0.034024958964437246,
+      "samples_seconds": [
+        0.03315100003965199,
+        0.0336091659264639,
+        0.03401941689662635,
+        0.034024958964437246,
+        0.034301667008548975,
+        0.034709708066657186,
+        0.035632209037430584
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 4,
+      "bf16_quantized_cosine": 0.8833771347999573
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "variant": "bf16",
+      "median_seconds": 0.05738466698676348,
+      "samples_seconds": [
+        0.055952582973986864,
+        0.05669391597621143,
+        0.057146084029227495,
+        0.05738466698676348,
+        0.05836187500972301,
+        0.05894850008189678,
+        0.05916524992790073
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "variant": "quantized",
+      "median_seconds": 0.06334487500134856,
+      "samples_seconds": [
+        0.06248741690069437,
+        0.06308429106138647,
+        0.06323104200419039,
+        0.06334487500134856,
+        0.06373658298980445,
+        0.0637597501045093,
+        0.06447045807726681
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 8,
+      "bf16_quantized_cosine": 0.8824519515037537
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "variant": "bf16",
+      "median_seconds": 0.10126475000288337,
+      "samples_seconds": [
+        0.09645291697233915,
+        0.0967887919396162,
+        0.09814370900858194,
+        0.10126475000288337,
+        0.1015669999178499,
+        0.10238379205111414,
+        0.10431562492158264
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "variant": "quantized",
+      "median_seconds": 0.11121341702528298,
+      "samples_seconds": [
+        0.1089315420249477,
+        0.10930670902598649,
+        0.1102591670351103,
+        0.11121341702528298,
+        0.11166929197497666,
+        0.11248004098888487,
+        0.11317545792553574
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 128,
+      "batch_size": 16,
+      "bf16_quantized_cosine": 0.8825563788414001
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "variant": "bf16",
+      "median_seconds": 0.02282383304554969,
+      "samples_seconds": [
+        0.02220662496984005,
+        0.022653167019598186,
+        0.02268662501592189,
+        0.02282383304554969,
+        0.023282165988348424,
+        0.02350308303721249,
+        0.024434084072709084
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "variant": "quantized",
+      "median_seconds": 0.023255874984897673,
+      "samples_seconds": [
+        0.022801290964707732,
+        0.022802041959948838,
+        0.023240874987095594,
+        0.023255874984897673,
+        0.02356274996418506,
+        0.023645624984055758,
+        0.024339583003893495
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 1,
+      "bf16_quantized_cosine": 0.8760541677474976
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "variant": "bf16",
+      "median_seconds": 0.04014716704841703,
+      "samples_seconds": [
+        0.039262082893401384,
+        0.039594082976691425,
+        0.03995045810006559,
+        0.04014716704841703,
+        0.04037320800125599,
+        0.041071124956943095,
+        0.04158520791679621
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "variant": "quantized",
+      "median_seconds": 0.04207912506535649,
+      "samples_seconds": [
+        0.04107945901341736,
+        0.041372957988642156,
+        0.04204441700130701,
+        0.04207912506535649,
+        0.04263575002551079,
+        0.04325141606386751,
+        0.04352591698989272
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 2,
+      "bf16_quantized_cosine": 0.8754210472106934
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "variant": "bf16",
+      "median_seconds": 0.07244604104198515,
+      "samples_seconds": [
+        0.07148095907177776,
+        0.07162320893257856,
+        0.07227500004228204,
+        0.07244604104198515,
+        0.072667708969675,
+        0.07268600002862513,
+        0.07283058296889067
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "variant": "quantized",
+      "median_seconds": 0.08444933290593326,
+      "samples_seconds": [
+        0.08295016700867563,
+        0.08303529198747128,
+        0.08382829197216779,
+        0.08444933290593326,
+        0.08642691699787974,
+        0.08768054202664644,
+        0.08841129194479436
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 4,
+      "bf16_quantized_cosine": 0.8753072023391724
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "variant": "bf16",
+      "median_seconds": 0.14287854195572436,
+      "samples_seconds": [
+        0.1403614579467103,
+        0.14042945799883455,
+        0.14242691698018461,
+        0.14287854195572436,
+        0.1433650830294937,
+        0.14350770798046142,
+        0.14410758297890425
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "variant": "quantized",
+      "median_seconds": 0.1737170839915052,
+      "samples_seconds": [
+        0.1648828750476241,
+        0.16774387494660914,
+        0.17248095793183893,
+        0.1737170839915052,
+        0.17576229199767113,
+        0.17837416694965214,
+        0.18558904097881168
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 8,
+      "bf16_quantized_cosine": 0.8752995729446411
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "variant": "bf16",
+      "median_seconds": 0.32217500009573996,
+      "samples_seconds": [
+        0.29657908400986344,
+        0.305716292001307,
+        0.31081541697494686,
+        0.32217500009573996,
+        0.34966104198247194,
+        0.3932320410385728,
+        0.43958645802922547
+      ]
+    },
+    {
+      "scope": "encoder",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "variant": "quantized",
+      "median_seconds": 0.3214594590244815,
+      "samples_seconds": [
+        0.32028837502002716,
+        0.3210545829497278,
+        0.3212342500919476,
+        0.3214594590244815,
+        0.3264659579144791,
+        0.3310380829498172,
+        0.3444887079531327
+      ]
+    },
+    {
+      "scope": "encoder_parity",
+      "sequence_length": 384,
+      "batch_size": 16,
+      "bf16_quantized_cosine": 0.8752651810646057
+    }
+  ]
+}
